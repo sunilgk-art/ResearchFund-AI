@@ -1,0 +1,16 @@
+Flask==3.0.3
+Flask-SQLAlchemy==3.1.1
+Flask-CORS==4.0.1
+Flask-Migrate==4.0.7
+Werkzeug==3.0.3
+PyJWT==2.8.0
+python-dotenv==1.0.1
+marshmallow==3.21.3
+# MySQL driver — PyMySQL is pure-Python (no C libs needed)
+PyMySQL==1.1.1
+cryptography==42.0.8
+# ── AI / NLP ────────────────────────────────────────────────────
+google-generativeai>=0.7.2
+scikit-learn>=1.4.0
+nltk>=3.8.1
+numpy>=1.26.0

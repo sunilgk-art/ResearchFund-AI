@@ -1,0 +1,779 @@
+"""
+AI Service — ResearchFund AI
+Provides:
+  1. Gemini-powered proposal generation
+  2. NLP/TF-IDF funding recommendation with cosine similarity
+  3. Proposal analysis (completeness, grammar hints, suggestions)
+  4. Research domain classifier
+  5. AI quality scorer (rule-based)
+
+All Gemini calls are gated by an availability flag so the app works
+gracefully when no API key is configured.
+"""
+from __future__ import annotations
+
+import os
+import re
+import logging
+import unicodedata
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.models.proposal import Proposal
+
+logger = logging.getLogger(__name__)
+
+# ─── Gemini client (lazy-init) ────────────────────────────────
+_gemini_client = None
+_gemini_model  = None
+_gemini_ready  = False
+
+
+def _init_gemini() -> bool:
+    """Initialise the Gemini client once; return True if ready."""
+    global _gemini_client, _gemini_model, _gemini_ready
+    if _gemini_ready:
+        return True
+    if _gemini_ready is None:          # already failed
+        return False
+
+    api_key = os.getenv('GEMINI_API_KEY', '').strip()
+    if not api_key or api_key == 'your_gemini_api_key_here':
+        logger.warning('GEMINI_API_KEY not set — AI features will use fallback mode.')
+        _gemini_ready = None
+        return False
+
+    try:
+        import google.generativeai as genai  # type: ignore
+        genai.configure(api_key=api_key)
+        model_name = os.getenv('GEMINI_MODEL', 'gemini-1.5-flash')
+        _gemini_client = genai
+        _gemini_model  = genai.GenerativeModel(model_name)
+        _gemini_ready  = True
+        logger.info(f'Gemini initialised with model: {model_name}')
+        return True
+    except Exception as exc:
+        logger.error(f'Gemini init failed: {exc}')
+        _gemini_ready = None
+        return False
+
+
+def _call_gemini(prompt: str, temperature: float = 0.7, max_tokens: int = 2048) -> str:
+    """Call Gemini and return the text response. Raises RuntimeError on failure."""
+    if not _init_gemini():
+        raise RuntimeError('Gemini API not available. Check GEMINI_API_KEY in .env.')
+    try:
+        import google.generativeai as genai  # type: ignore
+        cfg = genai.types.GenerationConfig(
+            temperature=temperature,
+            max_output_tokens=max_tokens,
+        )
+        response = _gemini_model.generate_content(prompt, generation_config=cfg)
+        return response.text.strip()
+    except Exception as exc:
+        logger.error(f'Gemini call failed: {exc}')
+        raise RuntimeError(f'Gemini API error: {exc}') from exc
+
+
+# ─── 1. Proposal Generator ────────────────────────────────────
+
+PROPOSAL_SYSTEM = """You are an expert academic research proposal writer with deep knowledge of
+funding agencies (NSF, NIH, ERC, DST, Welcome Trust, etc.).
+Write a complete, formal, structured research proposal in Markdown.
+Be specific, professional, and academically rigorous.
+Follow the exact section structure requested."""
+
+
+def generate_proposal_text(proposal: 'Proposal') -> str:
+    """
+    Generate a full research proposal using Gemini.
+    Falls back to the structured template generator if Gemini is unavailable.
+    """
+    title   = proposal.title or 'Research Proposal'
+    domain  = proposal.domain or 'Interdisciplinary Research'
+    pi      = proposal.pi_name or 'Principal Investigator'
+    inst    = proposal.institution or 'Research Institution'
+    problem = proposal.problem_statement or ''
+    objectives = proposal.objectives or ''
+    methodology = proposal.methodology or ''
+    outcomes = proposal.expected_outcomes or ''
+    budget_str = ''
+    if proposal.budget_total and float(proposal.budget_total) > 0:
+        budget_str = f"{proposal.currency or 'USD'} {float(proposal.budget_total):,.0f}"
+
+    if _init_gemini():
+        prompt = f"""{PROPOSAL_SYSTEM}
+
+Generate a complete structured research funding proposal with these exact sections:
+# [Title]
+## 1. Abstract
+## 2. Introduction
+## 3. Problem Statement
+## 4. Research Objectives
+## 5. Literature Review Outline
+## 6. Research Methodology
+## 7. Expected Outcomes & Impact
+## 8. Budget Explanation
+## 9. Conclusion
+
+---
+INPUT DETAILS:
+- **Title:** {title}
+- **Research Domain:** {domain}
+- **Principal Investigator:** {pi}
+- **Institution:** {inst}
+- **Problem Statement:** {problem or '(expand from domain context)'}
+- **Research Objectives:** {objectives or '(derive logical objectives)'}
+- **Methodology:** {methodology or '(suggest appropriate methodology for domain)'}
+- **Expected Outcomes:** {outcomes or '(derive from domain and objectives)'}
+- **Budget:** {budget_str or 'Not specified'}
+
+Write 150-250 words per section. Use formal academic language suitable for a funding application.
+Make the proposal specific to the domain and compelling to reviewers."""
+
+        try:
+            return _call_gemini(prompt, temperature=0.65, max_tokens=3000)
+        except RuntimeError as exc:
+            logger.warning(f'Gemini proposal generation failed, using template: {exc}')
+
+    # ── Fallback: structured template ─────────────────────────
+    return _template_proposal(title, domain, pi, inst, problem, objectives, methodology, outcomes, proposal)
+
+
+def _template_proposal(title, domain, pi, inst, problem, objectives, methodology, outcomes, proposal) -> str:
+    """High-quality structured template used when Gemini is unavailable."""
+    currency = proposal.currency or 'USD'
+    if proposal.budget_total and float(proposal.budget_total) > 0:
+        budget_line = (
+            f'\n## 8. Budget Explanation\n\n'
+            f'Total requested funding: **{currency} {float(proposal.budget_total):,.0f}**\n\n'
+            f'The budget is allocated across the following categories:\n'
+            f'- **Personnel (60%)** – salaries for PI, co-investigators, and research assistants\n'
+            f'- **Equipment & Materials (20%)** – hardware, datasets, lab consumables\n'
+            f'- **Travel & Dissemination (10%)** – conference attendance and publication fees\n'
+            f'- **Overhead / Indirect Costs (10%)** – institutional overhead\n'
+        )
+    else:
+        budget_line = (
+            f'\n## 8. Budget Explanation\n\n'
+            f'A detailed budget will be provided upon request and will align with funder guidelines.\n'
+            f'Typical allocation: Personnel (60%), Equipment (20%), Travel (10%), Overhead (10%).\n'
+        )
+
+    p = problem or (
+        f'The proposed research addresses a critical and unresolved challenge in the field of {domain}. '
+        f'Despite significant advances, fundamental gaps remain that limit practical applications and societal impact. '
+        f'This research is motivated by the urgent need for robust, evidence-based solutions.'
+    )
+    o = objectives or (
+        f'1. To investigate the core mechanisms underlying the identified problem in {domain}.\n'
+        f'2. To develop novel approaches and frameworks to address these challenges.\n'
+        f'3. To evaluate and validate the proposed solutions through rigorous experimentation.\n'
+        f'4. To disseminate findings through peer-reviewed publications and open-source contributions.'
+    )
+    m = methodology or (
+        f'This research employs a mixed-methods approach combining quantitative analysis and qualitative evaluation. '
+        f'The study proceeds in three phases: (1) comprehensive literature review and problem formulation, '
+        f'(2) system design, implementation, and iterative development, '
+        f'(3) experimental validation, benchmarking, and stakeholder evaluation.'
+    )
+    out = outcomes or (
+        f'(1) A novel framework advancing the state of the art in {domain}; '
+        f'(2) At least two peer-reviewed publications in top-tier venues; '
+        f'(3) An open-source implementation accessible to the research community; '
+        f'(4) Measurable societal or scientific impact as defined by the funding agency.'
+    )
+
+    return f"""# {title}
+
+**Principal Investigator:** {pi}
+**Institution:** {inst}
+**Research Domain:** {domain}
+
+---
+
+## 1. Abstract
+
+This proposal presents a research initiative titled *"{title}"* conducted at {inst}.
+The project aims to make a significant contribution to the field of {domain} by addressing
+identified gaps, developing innovative solutions, and generating high-impact outcomes that
+benefit the broader scientific community and society at large.
+
+---
+
+## 2. Introduction
+
+The field of {domain} has witnessed remarkable growth over the past decade. However, critical
+challenges persist that require systematic investigation. This research project proposes a
+comprehensive study that builds upon existing literature while introducing novel perspectives
+capable of transforming our understanding and practice in the field.
+
+---
+
+## 3. Problem Statement
+
+{p}
+
+---
+
+## 4. Research Objectives
+
+{o}
+
+---
+
+## 5. Literature Review Outline
+
+The literature review will encompass:
+- **Foundational theories and seminal works** in {domain}
+- **Recent advancements** (past 5 years) relevant to the problem
+- **Methodological landscape** — comparison of existing approaches
+- **Identified research gaps** that justify the proposed work
+- **Interdisciplinary connections** with adjacent research areas
+
+---
+
+## 6. Research Methodology
+
+{m}
+
+---
+
+## 7. Expected Outcomes & Impact
+
+{out}
+
+---
+{budget_line}
+
+## 9. Conclusion
+
+This research project represents a meaningful opportunity to advance knowledge in {domain}.
+The proposed work builds on a solid foundation of prior research while introducing novel
+perspectives with the potential to transform understanding and practice in the field.
+
+Findings will be disseminated through peer-reviewed publications, open-source releases,
+and community engagement — ensuring maximum reach and benefit.
+
+---
+
+*Generated by ResearchFund AI — AI-Driven Research Proposal Assistant*
+"""
+
+
+# ─── 2. NLP/TF-IDF Funding Recommender ───────────────────────
+
+# NLTK data download (safe to call repeatedly)
+def _ensure_nltk():
+    try:
+        import nltk  # type: ignore
+        for pkg in ['stopwords', 'punkt', 'wordnet']:
+            try:
+                nltk.data.find(f'corpora/{pkg}' if pkg != 'punkt' else f'tokenizers/{pkg}')
+            except LookupError:
+                nltk.download(pkg, quiet=True)
+    except Exception:
+        pass
+
+
+_ensure_nltk()
+
+
+def _preprocess_text(text: str) -> str:
+    """
+    NLP text preprocessing pipeline:
+      1. Unicode normalise + lowercase
+      2. Remove special characters / numbers (keep words)
+      3. Tokenize
+      4. Remove stopwords
+      5. Join back
+    """
+    if not text:
+        return ''
+    try:
+        from nltk.corpus import stopwords  # type: ignore
+        from nltk.tokenize import word_tokenize  # type: ignore
+        stop_words = set(stopwords.words('english'))
+    except Exception:
+        stop_words = set()
+
+    # Normalise unicode and lowercase
+    text = unicodedata.normalize('NFKD', text).lower()
+    # Keep only letters and spaces
+    text = re.sub(r'[^a-z\s]', ' ', text)
+    # Tokenize
+    try:
+        from nltk.tokenize import word_tokenize  # type: ignore
+        tokens = word_tokenize(text)
+    except Exception:
+        tokens = text.split()
+
+    # Remove stopwords and short tokens
+    tokens = [t for t in tokens if t not in stop_words and len(t) > 2]
+    return ' '.join(tokens)
+
+
+def compute_funding_recommendations(
+    user_query: str,
+    opportunities: list[dict],
+    top_n: int = 10,
+) -> list[dict]:
+    """
+    TF-IDF + Cosine Similarity recommender.
+
+    Parameters
+    ----------
+    user_query : str
+        Free-text description of the user's research interests.
+    opportunities : list[dict]
+        Each dict must have at least 'id'/'funding_id', 'title', 'description',
+        'research_domain', 'tags'.
+    top_n : int
+        Maximum results to return.
+
+    Returns
+    -------
+    List of opportunity dicts with an added 'match_score' field (0–100 int).
+    """
+    if not opportunities:
+        return []
+
+    try:
+        from sklearn.feature_extraction.text import TfidfVectorizer  # type: ignore
+        from sklearn.metrics.pairwise import cosine_similarity         # type: ignore
+        import numpy as np                                              # type: ignore
+    except ImportError as exc:
+        logger.error(f'scikit-learn not available: {exc}')
+        return []
+
+    # Build corpus: combine title + domain + description + tags per opportunity
+    def _opp_text(o: dict) -> str:
+        tags_raw = o.get('tags', '') or ''
+        # tags may be a list (from to_dict) or a comma-string
+        if isinstance(tags_raw, list):
+            tags_str = ' '.join(tags_raw)
+        else:
+            tags_str = str(tags_raw)
+        parts = [
+            o.get('title', '') or '',
+            o.get('research_domain', '') or o.get('domain', '') or '',
+            o.get('description', '') or '',
+            tags_str,
+            o.get('organization', '') or '',
+        ]
+        return ' '.join(filter(None, parts))
+
+    processed_query  = _preprocess_text(user_query)
+    opp_texts        = [_preprocess_text(_opp_text(o)) for o in opportunities]
+
+    # TF-IDF vectorization (query + all docs together)
+    corpus = [processed_query] + opp_texts
+    try:
+        vectorizer = TfidfVectorizer(
+            ngram_range=(1, 2),
+            min_df=1,
+            max_features=5000,
+            sublinear_tf=True,
+        )
+        tfidf_matrix = vectorizer.fit_transform(corpus)
+    except Exception as exc:
+        logger.error(f'TF-IDF vectorization failed: {exc}')
+        return []
+
+    # Cosine similarity between query (index 0) and each opportunity
+    query_vec = tfidf_matrix[0]
+    opp_vecs  = tfidf_matrix[1:]
+    similarities = cosine_similarity(query_vec, opp_vecs).flatten()
+
+    # Attach scores, sort, return top_n
+    results = []
+    for i, opp in enumerate(opportunities):
+        raw_score = float(similarities[i])
+        pct_score = min(100, int(round(raw_score * 100)))
+        results.append({**opp, 'match_score': pct_score})
+
+    results.sort(key=lambda x: x['match_score'], reverse=True)
+    return [r for r in results if r['match_score'] > 0][:top_n]
+
+
+# ─── 3. Proposal Analyzer ─────────────────────────────────────
+
+def analyze_proposal(proposal: 'Proposal') -> dict:
+    """
+    Analyze a proposal and return:
+      - completeness_score (0–100)
+      - missing_sections  list of str
+      - suggestions       list of str
+      - grammar_hints     list of str (Gemini) or [] (fallback)
+      - eligibility_reminders list of str
+    """
+    missing  = []
+    suggestions = []
+    grammar_hints = []
+    eligibility_reminders = []
+    score = 0
+
+    # ── Section completeness ──────────────────────────────────
+    section_checks = [
+        (proposal.title,             15, 'Research Title',
+         'Your title should be specific, keyword-rich, and under 15 words.'),
+        (proposal.domain,             5,  'Research Domain',
+         'Specify your research domain to match relevant funding calls.'),
+        (proposal.pi_name,            5,  'Principal Investigator Name',
+         'Include the PI name as most funders require named researchers.'),
+        (proposal.institution,        5,  'Institution',
+         'List your institution — funders often require institutional affiliation.'),
+        (proposal.problem_statement, 20, 'Problem Statement',
+         'Expand your problem statement: describe significance, context, and research gap (200+ words).'),
+        (proposal.objectives,        20, 'Research Objectives',
+         'List 3–5 specific, measurable, and achievable objectives using action verbs.'),
+        (proposal.methodology,       15, 'Methodology',
+         'Detail your research design, data collection methods, tools, and timeline.'),
+        (proposal.expected_outcomes, 10, 'Expected Outcomes',
+         'Specify deliverables, publications, tools, and broader societal impact.'),
+        (proposal.budget_total,       5,  'Budget',
+         'Provide a detailed budget with justification for each major cost category.'),
+    ]
+
+    for value, weight, section_name, suggestion in section_checks:
+        if not value or (isinstance(value, str) and len(value.strip()) < 20):
+            missing.append(section_name)
+            suggestions.append(suggestion)
+        else:
+            if isinstance(value, str):
+                length_bonus = min(1.0, len(value) / 200)
+                score += int(weight * length_bonus)
+            else:
+                score += weight
+
+    score = min(score, 100)
+
+    # ── Length / depth checks ─────────────────────────────────
+    if proposal.problem_statement and len(proposal.problem_statement) < 100:
+        suggestions.append('Problem statement is too brief (< 100 chars). Expand with specific evidence.')
+    if proposal.objectives and len(proposal.objectives) < 80:
+        suggestions.append('Objectives are too short. Add at least 3 measurable objectives.')
+    if proposal.methodology and len(proposal.methodology) < 100:
+        suggestions.append('Methodology section needs more detail — mention specific tools and methods.')
+
+    # ── Eligibility reminders ─────────────────────────────────
+    domain = (proposal.domain or '').lower()
+    if 'ai' in domain or 'machine learning' in domain or 'artificial' in domain:
+        eligibility_reminders.append('NSF AI grants require IRB approval for human-subjects data.')
+        eligibility_reminders.append('Describe data privacy and bias-mitigation plans.')
+    if 'health' in domain or 'medicine' in domain or 'clinical' in domain:
+        eligibility_reminders.append('NIH applications typically require ORCID IDs for all investigators.')
+        eligibility_reminders.append('Include ethics/IRB approval details for human subjects research.')
+    if 'climate' in domain or 'environment' in domain:
+        eligibility_reminders.append('Horizon Europe grants require consortium of 3+ EU institutions.')
+    eligibility_reminders.append('Verify citizenship/residency requirements for international grants.')
+    eligibility_reminders.append('Check institutional overhead rates match funder caps (usually ≤26%).')
+
+    # ── Gemini grammar / clarity hints ───────────────────────
+    if _init_gemini() and proposal.problem_statement and len(proposal.problem_statement) > 50:
+        try:
+            analysis_prompt = f"""You are an expert academic writing reviewer. Analyze this research proposal excerpt and provide:
+1. Three specific grammar or clarity improvements (concise, actionable)
+2. Two suggestions to strengthen academic tone
+
+Proposal excerpt:
+Title: {proposal.title or 'N/A'}
+Domain: {proposal.domain or 'N/A'}
+Problem Statement: {proposal.problem_statement[:600]}
+Objectives: {(proposal.objectives or '')[:400]}
+
+Respond in this exact JSON format (no markdown, just JSON):
+{{
+  "grammar_hints": ["hint 1", "hint 2", "hint 3"],
+  "tone_suggestions": ["suggestion 1", "suggestion 2"]
+}}"""
+            raw = _call_gemini(analysis_prompt, temperature=0.3, max_tokens=512)
+            # Parse JSON from response
+            json_match = re.search(r'\{.*\}', raw, re.DOTALL)
+            if json_match:
+                import json
+                parsed = json.loads(json_match.group())
+                grammar_hints = parsed.get('grammar_hints', [])
+                tone_sugg     = parsed.get('tone_suggestions', [])
+                suggestions   = tone_sugg + [s for s in suggestions if s not in tone_sugg]
+        except Exception as exc:
+            logger.warning(f'Gemini analysis failed: {exc}')
+
+    if not grammar_hints:
+        grammar_hints = [
+            'Use active voice: "We will develop…" instead of "It will be developed…".',
+            'Avoid ambiguous qualifiers ("some", "various") — be specific.',
+            'Each objective should start with an action verb (Develop, Evaluate, Implement).',
+        ]
+
+    return {
+        'completeness_score': score,
+        'missing_sections':   missing,
+        'suggestions':        suggestions,
+        'grammar_hints':      grammar_hints,
+        'eligibility_reminders': eligibility_reminders,
+    }
+
+
+# ─── 4. Research Domain Classifier ───────────────────────────
+
+DOMAIN_KEYWORDS: dict[str, list[str]] = {
+    'Artificial Intelligence': [
+        'ai', 'artificial intelligence', 'machine learning', 'deep learning',
+        'neural network', 'nlp', 'natural language', 'computer vision',
+        'reinforcement learning', 'transformer', 'llm', 'generative ai',
+        'robotics', 'autonomous', 'chatbot',
+    ],
+    'Biotechnology': [
+        'biotechnology', 'crispr', 'gene editing', 'genomics', 'proteomics',
+        'synthetic biology', 'bioinformatics', 'fermentation', 'bioprocess',
+        'genetic engineering', 'dna', 'rna', 'sequencing',
+    ],
+    'Healthcare & Medicine': [
+        'healthcare', 'medicine', 'clinical', 'patient', 'disease', 'drug',
+        'treatment', 'diagnosis', 'cancer', 'neurology', 'cardiology',
+        'epidemiology', 'public health', 'mental health', 'therapy',
+        'pharmaceutical', 'biomedical',
+    ],
+    'Climate & Environment': [
+        'climate', 'environment', 'sustainability', 'carbon', 'renewable',
+        'solar', 'wind energy', 'greenhouse', 'pollution', 'ecology',
+        'biodiversity', 'conservation', 'ocean', 'atmosphere', 'net zero',
+    ],
+    'Computer Science': [
+        'computer science', 'software', 'algorithm', 'database', 'network',
+        'cybersecurity', 'cloud computing', 'distributed', 'operating system',
+        'programming', 'data structure', 'complexity', 'web',
+    ],
+    'Engineering & Technology': [
+        'engineering', 'mechanical', 'electrical', 'civil', 'structural',
+        'materials', 'nanotechnology', 'photonics', 'semiconductor',
+        'manufacturing', 'automation', 'control systems', 'robotics',
+        'aerospace', 'energy systems',
+    ],
+    'Life Sciences': [
+        'life sciences', 'biology', 'chemistry', 'biochemistry', 'microbiology',
+        'cell biology', 'molecular', 'physiology', 'neuroscience',
+        'pharmacology', 'immunology', 'virology',
+    ],
+    'Global Health': [
+        'global health', 'tropical disease', 'malaria', 'tuberculosis',
+        'hiv', 'pandemic', 'vaccine', 'developing world', 'low-income',
+        'humanitarian', 'sanitation', 'nutrition',
+    ],
+    'Humanities & Social Sciences': [
+        'sociology', 'psychology', 'economics', 'political science',
+        'anthropology', 'history', 'philosophy', 'linguistics',
+        'education', 'gender studies', 'cultural', 'policy',
+    ],
+    'Social Innovation': [
+        'social innovation', 'social impact', 'community', 'nonprofit',
+        'poverty', 'inequality', 'civic', 'entrepreneurship', 'startup',
+        'inclusive', 'accessibility', 'social enterprise',
+    ],
+    'Science & Technology': [
+        'physics', 'quantum', 'astronomy', 'astrophysics', 'mathematics',
+        'statistics', 'materials science', 'photonics', 'nuclear',
+        'particle physics', 'optics',
+    ],
+    'Cloud Computing': [
+        'cloud', 'aws', 'azure', 'google cloud', 'serverless', 'microservices',
+        'kubernetes', 'docker', 'devops', 'infrastructure', 'saas', 'paas',
+    ],
+}
+
+
+def classify_research_domain(text: str) -> dict:
+    """
+    Identify relevant research domains from free-text using keyword matching
+    + TF-IDF similarity. Returns top 3 domain matches with confidence scores.
+    """
+    if not text:
+        return {'domains': [], 'primary_domain': None}
+
+    text_lower = text.lower()
+    scores: dict[str, float] = {}
+
+    # Keyword counting approach
+    for domain, keywords in DOMAIN_KEYWORDS.items():
+        count = sum(1 for kw in keywords if kw in text_lower)
+        if count > 0:
+            # Normalise by number of keywords to avoid bias
+            scores[domain] = count / len(keywords)
+
+    if not scores:
+        # TF-IDF fallback if no keyword matches
+        try:
+            from sklearn.feature_extraction.text import TfidfVectorizer  # type: ignore
+            from sklearn.metrics.pairwise import cosine_similarity         # type: ignore
+            domain_docs = [' '.join(kws) for kws in DOMAIN_KEYWORDS.values()]
+            corpus = [_preprocess_text(text)] + [_preprocess_text(d) for d in domain_docs]
+            vect = TfidfVectorizer(ngram_range=(1, 2))
+            mat  = vect.fit_transform(corpus)
+            sims = cosine_similarity(mat[0], mat[1:]).flatten()
+            for i, domain in enumerate(DOMAIN_KEYWORDS.keys()):
+                if sims[i] > 0.01:
+                    scores[domain] = float(sims[i])
+        except Exception:
+            pass
+
+    if not scores:
+        return {'domains': [], 'primary_domain': None}
+
+    # Sort and return top 3
+    top = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:3]
+    total = sum(s for _, s in top) or 1.0
+    domains = [
+        {
+            'domain': d,
+            'confidence': min(99, int(round(s / total * 100))),
+        }
+        for d, s in top
+    ]
+    return {
+        'domains': domains,
+        'primary_domain': domains[0]['domain'] if domains else None,
+    }
+
+
+# ─── 5. AI Chat Assistant ─────────────────────────────────────
+
+CHAT_SYSTEM = """You are ResearchFund AI Assistant — an expert in:
+- Academic research proposal writing
+- Research funding opportunities (NSF, NIH, ERC, DST, Welcome Trust, Gates Foundation, etc.)
+- Grant application processes and eligibility requirements
+- Research methodologies and academic writing best practices
+- Budget planning for research grants
+
+Respond concisely (2–4 paragraphs max), use bullet points where helpful,
+and always be helpful, professional, and encouraging.
+If asked about specific funding deadlines, remind the user to verify on the official website."""
+
+
+def chat_with_assistant(user_message: str, history: list[dict] | None = None) -> str:
+    """
+    Multi-turn AI chat assistant for research funding guidance.
+    history: list of {"role": "user"|"model", "parts": [text]}
+    """
+    if _init_gemini():
+        try:
+            # Build history for multi-turn context
+            full_history = [{"role": "user", "parts": [CHAT_SYSTEM + "\n\nUser: " + user_message]}]
+            if history:
+                # Prepend real history (skip first system injection)
+                full_history = history + [{"role": "user", "parts": [user_message]}]
+
+            chat = _gemini_model.start_chat(history=full_history[:-1] if len(full_history) > 1 else [])
+            response = chat.send_message(
+                (CHAT_SYSTEM + '\n\n' + user_message) if not history else user_message
+            )
+            return response.text.strip()
+        except Exception as exc:
+            logger.warning(f'Chat assistant Gemini call failed: {exc}')
+
+    # ── Rule-based fallback ───────────────────────────────────
+    return _rule_based_chat(user_message)
+
+
+def _rule_based_chat(message: str) -> str:
+    """Simple keyword-based fallback when Gemini is unavailable."""
+    msg = message.lower()
+
+    if any(w in msg for w in ['proposal', 'write', 'structure', 'format', 'section']):
+        return (
+            "A strong research proposal typically includes:\n\n"
+            "- **Abstract** – 200-word summary of the project\n"
+            "- **Introduction** – Context and motivation\n"
+            "- **Problem Statement** – Specific gap being addressed\n"
+            "- **Research Objectives** – 3–5 measurable goals\n"
+            "- **Methodology** – Detailed research design\n"
+            "- **Expected Outcomes** – Deliverables and impact\n"
+            "- **Budget** – Itemised justification\n\n"
+            "Use the AI Proposal Builder to generate a complete draft automatically!"
+        )
+    if any(w in msg for w in ['fund', 'grant', 'money', 'opportunity', 'apply']):
+        return (
+            "Top funding sources for researchers:\n\n"
+            "- **NSF** (USA) – Up to $500K for STEM research\n"
+            "- **NIH R01** – $750K for health/biomedical research\n"
+            "- **ERC Advanced Grant** – €2.5M for established EU researchers\n"
+            "- **DST SERB** (India) – ₹5Cr for science & technology\n"
+            "- **Gates Foundation** – $1.2M for global health\n"
+            "- **Google Research Scholar** – $60K for early-career faculty\n\n"
+            "Browse the Funding Opportunities page to discover and filter grants relevant to your domain."
+        )
+    if any(w in msg for w in ['eligib', 'requir', 'criteria', 'qualify']):
+        return (
+            "Eligibility varies by grant, but common requirements include:\n\n"
+            "- **Citizenship/Residency** – Many federal grants are country-specific\n"
+            "- **Career stage** – Some grants target early-career (< 5 yrs post-PhD)\n"
+            "- **Institutional affiliation** – Must be affiliated with an accredited institution\n"
+            "- **Domain alignment** – Research must match the funder's priority areas\n\n"
+            "Always verify eligibility on the official funder website before applying."
+        )
+    if any(w in msg for w in ['budget', 'cost', 'expense', 'fund', 'money']):
+        return (
+            "Research budget planning tips:\n\n"
+            "- **Personnel (~60%)** – Largest cost: salaries for PI, co-I, and RAs\n"
+            "- **Equipment (~15%)** – One-time purchases; justify each item\n"
+            "- **Travel (~10%)** – Conferences and fieldwork\n"
+            "- **Indirect Costs (~10–26%)** – Institutional overhead (check funder cap)\n"
+            "- **Miscellaneous (~5%)** – Supplies, subscriptions, publication fees\n\n"
+            "Most agencies require detailed justification for each line item."
+        )
+    if any(w in msg for w in ['deadline', 'date', 'when', 'time']):
+        return (
+            "Upcoming deadline tips:\n\n"
+            "- Check the **Funding Opportunities** page for deadlines sorted by urgency\n"
+            "- Apply at least **2–4 weeks** before the deadline to allow institutional review\n"
+            "- Set reminders 60 days and 30 days before major deadlines\n"
+            "- Some grants have **Letter of Intent (LOI)** deadlines weeks before the full application\n\n"
+            "*Always verify dates on the official funder website — deadlines can change.*"
+        )
+
+    return (
+        "I'm your ResearchFund AI Assistant! I can help you with:\n\n"
+        "- 📝 **Writing research proposals** – structure, sections, and best practices\n"
+        "- 🔍 **Finding funding opportunities** – matching grants to your research area\n"
+        "- ✅ **Eligibility guidance** – understanding requirements for specific grants\n"
+        "- 💰 **Budget planning** – how to allocate and justify research costs\n"
+        "- 📅 **Deadline management** – staying on top of application timelines\n\n"
+        "What would you like to know?"
+    )
+
+
+# ─── 6. AI Quality Scorer ─────────────────────────────────────
+
+def compute_ai_score(proposal: 'Proposal') -> int:
+    """
+    Compute a 0–100 quality score based on proposal completeness and depth.
+    Weights mirror what funding agencies typically evaluate.
+    """
+    score = 0
+    checks = [
+        (proposal.title,             10),
+        (proposal.domain,             5),
+        (proposal.pi_name,            5),
+        (proposal.institution,        5),
+        (proposal.problem_statement, 20),
+        (proposal.objectives,        20),
+        (proposal.methodology,       20),
+        (proposal.expected_outcomes, 10),
+        (proposal.budget_total,       5),
+    ]
+    for value, weight in checks:
+        if value:
+            if isinstance(value, str):
+                length_bonus = min(1.0, len(value) / 150)
+                score += int(weight * length_bonus)
+            else:
+                score += weight
+
+    return min(score, 100)
+
+
+# ─── Utility: check if Gemini is available ───────────────────
+
+def gemini_available() -> bool:
+    """Return True if Gemini API is configured and working."""
+    return _init_gemini()
