@@ -59,6 +59,8 @@ export default function RegisterPage() {
       if (!form.full_name.trim()) return setErrorMsg('Full name is required.');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim()))
         return setErrorMsg('Enter a valid email address.');
+      if (!/^\d{10}$/.test(form.phone.trim()))
+        return setErrorMsg('Mobile number must be exactly 10 digits.');
       if (!form.role) return setErrorMsg('Please select your role.');
     }
     if (step === 2) {
@@ -185,17 +187,24 @@ export default function RegisterPage() {
                   </div>
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Phone Number</label>
+                  <label className="form-label">Mobile Number (10 digits) *</label>
                   <div className="input-group">
                     <span className="input-icon">📞</span>
                     <input
                       type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
                       className="form-control"
-                      placeholder="+91 98765 43210"
+                      placeholder="10-digit mobile number (e.g. 9876543210)"
                       value={form.phone}
-                      onChange={update('phone')}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                        setForm((prev) => ({ ...prev, phone: digits }));
+                        setErrorMsg('');
+                      }}
                     />
                   </div>
+                  <div className="form-hint">Only 10-digit mobile numbers are accepted ({form.phone.length}/10).</div>
                 </div>
                 <div className="form-group">
                   <label className="form-label">User Role *</label>

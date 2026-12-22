@@ -572,9 +572,13 @@ DOMAIN_KEYWORDS: dict[str, list[str]] = {
         'inclusive', 'accessibility', 'social enterprise',
     ],
     'Science & Technology': [
+        'materials science', 'nanomaterials', 'optics', 'photonics',
+        'spectroscopy', 'interdisciplinary', 'dst', 'serb', 'stem',
+    ],
+    'Physics & Mathematics': [
         'physics', 'quantum', 'astronomy', 'astrophysics', 'mathematics',
-        'statistics', 'materials science', 'photonics', 'nuclear',
-        'particle physics', 'optics',
+        'statistics', 'algebra', 'topology', 'differential equations',
+        'particle physics', 'condensed matter', 'theoretical physics',
     ],
     'Cloud Computing': [
         'cloud', 'aws', 'azure', 'google cloud', 'serverless', 'microservices',
@@ -676,69 +680,137 @@ def chat_with_assistant(user_message: str, history: list[dict] | None = None) ->
 
 
 def _rule_based_chat(message: str) -> str:
-    """Simple keyword-based fallback when Gemini is unavailable."""
-    msg = message.lower()
+    """Intelligent local research assistant using DB grants, TF-IDF matching, and domain classification."""
+    msg = message.lower().strip()
+
+    if msg in {'hi', 'hello', 'hey', 'hii', 'help', 'start'}:
+        return (
+            "Hello! I'm your ResearchFund AI Assistant. Ask me a specific question such as:\n\n"
+            "- **Suggest AI or Healthcare grants** (searches live database opportunities)\n"
+            "- **How to write methodology / problem statement / abstract**\n"
+            "- **How to plan and justify a grant budget**\n"
+            "- **How to improve my AI proposal score**\n"
+            "- **Eligibility rules and deadline strategies**"
+        )
+
+    if any(w in msg for w in ['method', 'experiment', 'dataset', 'evaluat', 'design', 'approach']):
+        return (
+            "Tips for a strong **Research Methodology** section:\n\n"
+            "- **Research Design** – State clearly whether your study is experimental, observational, or simulation-based.\n"
+            "- **Datasets & Tools** – Name specific benchmarks, sample sizes, hardware, or clinical cohorts.\n"
+            "- **Validation Metrics** – Define quantitative KPIs (e.g., accuracy, F1-score, RMSE, p-values) and baselines.\n"
+            "- **Risk Mitigation** – Briefly address potential failure modes or data privacy/IRB compliance."
+        )
+
+    if any(w in msg for w in ['problem', 'gap', 'abstract', 'summary', 'title', 'intro']):
+        return (
+            "Writing a compelling **Problem Statement & Abstract**:\n\n"
+            "- **Hook & Context** – Quantify the real-world impact in 1–2 sentences.\n"
+            "- **Research Gap** – Explain specifically what existing methods fail to solve.\n"
+            "- **Proposed Solution** – Summarize your core innovation and measurable target outcome.\n"
+            "- **Title Tip** – Keep your title specific, keyword-rich, and under 15 words."
+        )
+
+    if any(w in msg for w in ['objective', 'goal', 'aim', 'question', 'hypothes']):
+        return (
+            "Crafting strong **Research Objectives**:\n\n"
+            "- Use **SMART** criteria: Specific, Measurable, Achievable, Relevant, and Time-bound.\n"
+            "- Keep to **3–5 numbered objectives**, each starting with an action verb (*Design, Develop, Validate, Evaluate*).\n"
+            "- Link every objective directly to a deliverable in your Methodology and Timeline."
+        )
+
+    if any(w in msg for w in ['literature', 'review', 'citation', 'paper', 'publication', 'reference']):
+        return (
+            "Strengthening your **Literature Review & Track Record**:\n\n"
+            "- Group prior work by theme/method and highlight limitations of the past 3–5 years.\n"
+            "- End with a clear bridge showing how your proposal resolves those gaps.\n"
+            "- Add your published papers in **My Publications** to showcase prior domain expertise."
+        )
+
+    if any(w in msg for w in ['score', 'analy', 'improv', 'quality', 'check']):
+        return (
+            "How to boost your **AI Quality Score** toward 90+:\n\n"
+            "- Fill all core fields: Title, Domain, Problem Statement, Objectives, Methodology, Outcomes, and Budget.\n"
+            "- Aim for **150+ characters** of concrete detail in Problem Statement, Objectives, and Methodology.\n"
+            "- Click **Analyze with AI** on the right panel to detect any missing sections or writing tips."
+        )
 
     if any(w in msg for w in ['proposal', 'write', 'structure', 'format', 'section']):
         return (
-            "A strong research proposal typically includes:\n\n"
-            "- **Abstract** – 200-word summary of the project\n"
-            "- **Introduction** – Context and motivation\n"
-            "- **Problem Statement** – Specific gap being addressed\n"
+            "A winning grant proposal typically follows this structure:\n\n"
+            "- **Abstract** – Concise 150–250 word overview\n"
+            "- **Problem Statement** – Quantified need and research gap\n"
             "- **Research Objectives** – 3–5 measurable goals\n"
-            "- **Methodology** – Detailed research design\n"
-            "- **Expected Outcomes** – Deliverables and impact\n"
-            "- **Budget** – Itemised justification\n\n"
-            "Use the AI Proposal Builder to generate a complete draft automatically!"
+            "- **Literature Review** – State of the art and positioning\n"
+            "- **Methodology** – Data, architecture, experiments, and metrics\n"
+            "- **Expected Outcomes & Budget** – Deliverables and itemised justification\n\n"
+            "Complete Steps 1–5 and click **Generate Full Proposal with AI** to draft all sections."
         )
-    if any(w in msg for w in ['fund', 'grant', 'money', 'opportunity', 'apply']):
+
+    if any(w in msg for w in ['eligib', 'requir', 'criteria', 'qualify', 'who can']):
         return (
-            "Top funding sources for researchers:\n\n"
-            "- **NSF** (USA) – Up to $500K for STEM research\n"
-            "- **NIH R01** – $750K for health/biomedical research\n"
-            "- **ERC Advanced Grant** – €2.5M for established EU researchers\n"
-            "- **DST SERB** (India) – ₹5Cr for science & technology\n"
-            "- **Gates Foundation** – $1.2M for global health\n"
-            "- **Google Research Scholar** – $60K for early-career faculty\n\n"
-            "Browse the Funding Opportunities page to discover and filter grants relevant to your domain."
+            "Common **Grant Eligibility** checks:\n\n"
+            "- **Career Stage** – Early-career (< 5–7 yrs post-PhD), PhD student, or senior PI.\n"
+            "- **Region & Affiliation** – Federal grants (NSF, NIH, DST) often require host institution registration in that country.\n"
+            "- **Domain Fit** – Align your abstract keywords with the agency's focus areas.\n\n"
+            "Always confirm exact eligibility rules on the official funder announcement."
         )
-    if any(w in msg for w in ['eligib', 'requir', 'criteria', 'qualify']):
+
+    if any(w in msg for w in ['budget', 'cost', 'expense', 'salary', 'overhead', 'indirect']):
         return (
-            "Eligibility varies by grant, but common requirements include:\n\n"
-            "- **Citizenship/Residency** – Many federal grants are country-specific\n"
-            "- **Career stage** – Some grants target early-career (< 5 yrs post-PhD)\n"
-            "- **Institutional affiliation** – Must be affiliated with an accredited institution\n"
-            "- **Domain alignment** – Research must match the funder's priority areas\n\n"
-            "Always verify eligibility on the official funder website before applying."
+            "Research **Budget Planning** guidelines:\n\n"
+            "- **Personnel (~55–65%)** – PI summer salary, postdocs, PhD/research assistants.\n"
+            "- **Equipment & Supplies (~15–20%)** – Compute, lab instruments, cloud credits.\n"
+            "- **Travel & Dissemination (~10%)** – Conferences and open-access publication fees.\n"
+            "- **Indirect / Overhead (~10–20%)** – Verify the funder's institutional cap.\n\n"
+            "Use the **Budget Breakdown** rows in Step 4 and justify each major line item."
         )
-    if any(w in msg for w in ['budget', 'cost', 'expense', 'fund', 'money']):
+
+    if any(w in msg for w in ['deadline', 'date', 'when', 'timeline', 'schedule']):
         return (
-            "Research budget planning tips:\n\n"
-            "- **Personnel (~60%)** – Largest cost: salaries for PI, co-I, and RAs\n"
-            "- **Equipment (~15%)** – One-time purchases; justify each item\n"
-            "- **Travel (~10%)** – Conferences and fieldwork\n"
-            "- **Indirect Costs (~10–26%)** – Institutional overhead (check funder cap)\n"
-            "- **Miscellaneous (~5%)** – Supplies, subscriptions, publication fees\n\n"
-            "Most agencies require detailed justification for each line item."
+            "**Deadline & Timeline** best practices:\n\n"
+            "- Submit internal institutional approvals **2–3 weeks** before the agency deadline.\n"
+            "- Check **Upcoming Deadlines** on your Dashboard or sort Opportunities by **Deadline: Soonest**.\n"
+            "- Watch out for earlier Letter of Intent (LOI) cutoffs."
         )
-    if any(w in msg for w in ['deadline', 'date', 'when', 'time']):
+
+    # Search live database opportunities via TF-IDF + keyword fallback
+    try:
+        from app.models.funding import FundingOpportunity
+        opps = FundingOpportunity.query.filter(FundingOpportunity.status.in_(['open', 'closing-soon'])).all()
+        if opps:
+            opp_dicts = [o.to_dict() for o in opps]
+            matches = compute_funding_recommendations(message, opp_dicts, top_n=4)
+            if not matches and any(w in msg for w in ['fund', 'grant', 'opportun', 'apply', 'money', 'suggest', 'recommend']):
+                matches = opp_dicts[:4]
+            if matches:
+                lines = ["Here are matching **Funding Opportunities** from your database:\n"]
+                for m in matches:
+                    sym = '₹' if m.get('currency') == 'INR' else '$'
+                    amt = int(m.get('amount') or 0)
+                    score_txt = f" ({m['match_score']}% match)" if m.get('match_score') else ''
+                    lines.append(
+                        f"- **{m['title']}**{score_txt} – {m.get('organization')} · {sym}{amt:,} · Deadline: {m.get('deadline') or 'Open'}"
+                    )
+                lines.append("\nOpen **Opportunities** to save any of these or start a linked proposal.")
+                return "\n".join(lines)
+    except Exception:
+        pass
+
+    # Fallback domain classification for arbitrary research topics
+    classified = classify_research_domain(message)
+    if classified.get('primary_domain'):
+        doms = ', '.join(f"**{d['domain']}** ({d['confidence']}%)" for d in classified['domains'])
         return (
-            "Upcoming deadline tips:\n\n"
-            "- Check the **Funding Opportunities** page for deadlines sorted by urgency\n"
-            "- Apply at least **2–4 weeks** before the deadline to allow institutional review\n"
-            "- Set reminders 60 days and 30 days before major deadlines\n"
-            "- Some grants have **Letter of Intent (LOI)** deadlines weeks before the full application\n\n"
-            "*Always verify dates on the official funder website — deadlines can change.*"
+            f"Your query aligns closest with: {doms}.\n\n"
+            "- Filter **Opportunities** by that domain to view matching grants.\n"
+            "- Or ask me about **methodology**, **objectives**, **budget**, or **matching grants** for your topic!"
         )
 
     return (
-        "I'm your ResearchFund AI Assistant! I can help you with:\n\n"
-        "- 📝 **Writing research proposals** – structure, sections, and best practices\n"
-        "- 🔍 **Finding funding opportunities** – matching grants to your research area\n"
-        "- ✅ **Eligibility guidance** – understanding requirements for specific grants\n"
-        "- 💰 **Budget planning** – how to allocate and justify research costs\n"
-        "- 📅 **Deadline management** – staying on top of application timelines\n\n"
-        "What would you like to know?"
+        "I can help with **matching grants**, **proposal sections** (abstract, problem statement, objectives, methodology), "
+        "**budget planning**, **eligibility**, or **improving your AI score**.\n\n"
+        "Try asking something specific like *\"Suggest AI or Healthcare grants\"* or *\"How should I write my methodology?\"*"
     )
 
 

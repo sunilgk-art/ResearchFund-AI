@@ -6,6 +6,7 @@ POST /api/auth/logout
 GET  /api/auth/me
 """
 from flask import Blueprint, request
+import re
 from app import db
 from app.models.user import User
 from app.utils.jwt_helper import generate_token, login_required
@@ -40,6 +41,10 @@ def register():
     if not validate_role(role):
         return error('Invalid role. Must be one of: student, researcher, professor, admin.', 400)
 
+    phone = sanitise_string(data.get('phone', ''), 30)
+    if phone and not re.fullmatch(r'\d{10}', phone):
+        return error('Mobile number must be exactly 10 digits.', 400)
+
     # Duplicate email check
     if User.query.filter_by(email=email).first():
         return error('An account with this email already exists.', 409)
@@ -48,7 +53,7 @@ def register():
         full_name       = sanitise_string(data['full_name'], 150),
         email           = email,
         role            = role,
-        phone           = sanitise_string(data.get('phone', ''), 30) or None,
+        phone           = phone or None,
         institution     = sanitise_string(data.get('institution', ''), 200) or None,
         department      = sanitise_string(data.get('department', ''), 200) or None,
         research_domain = sanitise_string(data.get('domain', data.get('research_domain', '')), 100) or None,

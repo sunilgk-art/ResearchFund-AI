@@ -25,6 +25,7 @@ export default function ProposalBuilderPage() {
   const [lastSavedAt, setLastSavedAt] = useState(null);
   const [editingGenerated, setEditingGenerated] = useState(false);
   const previewRef = useRef(null);
+  const chatBoxRef = useRef(null);
   const [savedOpps, setSavedOpps] = useState([]);
   const [prevProposals, setPrevProposals] = useState([]);
 
@@ -364,14 +365,33 @@ export default function ProposalBuilderPage() {
     }
   };
 
-  const handleSendChat = async () => {
-    const msg = chatInput.trim();
+  useEffect(() => {
+    if (chatBoxRef.current) {
+      chatBoxRef.current.scrollTop = chatBoxRef.current.scrollHeight;
+    }
+  }, [chatMessages, chatLoading]);
+
+  const renderInlineMarkdown = (text) => {
+    const parts = String(text || '').split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+    return parts.map((part, i) => {
+      if (part.startsWith('**') && part.endsWith('**')) {
+        return <strong key={i}>{part.slice(2, -2)}</strong>;
+      }
+      if (part.startsWith('*') && part.endsWith('*')) {
+        return <em key={i}>{part.slice(1, -1)}</em>;
+      }
+      return part;
+    });
+  };
+
+  const handleSendChat = async (customMsg) => {
+    const msg = (typeof customMsg === 'string' ? customMsg : chatInput).trim();
     if (!msg) return;
     if (!isAuthenticated) {
       toast.info('Please login to chat with the AI assistant.');
       return;
     }
-    setChatInput('');
+    if (typeof customMsg !== 'string') setChatInput('');
     setChatMessages((prev) => [...prev, { role: 'user', text: msg }]);
     const nextHistory = [...chatHistory, { role: 'user', parts: [msg] }];
     setChatLoading(true);
@@ -962,8 +982,9 @@ export default function ProposalBuilderPage() {
               Ask about proposals, funding, or methodology
             </p>
             <div
+              ref={chatBoxRef}
               style={{
-                height: '220px',
+                height: '240px',
                 overflowY: 'auto',
                 background: 'var(--bg-pale)',
                 borderRadius: 'var(--radius)',
@@ -978,9 +999,10 @@ export default function ProposalBuilderPage() {
                 <div
                   key={idx}
                   style={{
-                    borderRadius: '8px',
-                    padding: '8px 12px',
+                    borderRadius: '10px',
+                    padding: '9px 12px',
                     fontSize: '.82rem',
+                    lineHeight: 1.55,
                     maxWidth: '92%',
                     alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
                     background: m.role === 'user' ? 'var(--blue)' : 'var(--white)',
@@ -989,14 +1011,14 @@ export default function ProposalBuilderPage() {
                     whiteSpace: 'pre-wrap',
                   }}
                 >
-                  {m.text}
+                  {m.role === 'bot' ? renderInlineMarkdown(m.text) : m.text}
                 </div>
               ))}
               {chatLoading && (
                 <div style={{ fontSize: '.8rem', color: 'var(--text-muted)' }}>⏳ Thinking…</div>
               )}
             </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
               <input
                 className="form-control"
                 style={{ fontSize: '.85rem' }}
@@ -1006,12 +1028,27 @@ export default function ProposalBuilderPage() {
                 onKeyDown={(e) => e.key === 'Enter' && handleSendChat()}
               />
               <button
+                type="button"
                 className="btn btn-primary btn-sm"
-                onClick={handleSendChat}
+                onClick={() => handleSendChat()}
                 disabled={chatLoading}
               >
                 Send
               </button>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              {['Suggest AI grants', 'Methodology tips', 'Budget breakdown', 'Improve AI score'].map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className="badge badge-blue"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => handleSendChat(q)}
+                  disabled={chatLoading}
+                >
+                  {q}
+                </button>
+              ))}
             </div>
           </div>
 
