@@ -12,10 +12,14 @@ gracefully when no API key is configured.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import logging
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -31,6 +35,7 @@ _gemini_ready  = False
 DEFAULT_GEMINI_MODELS = [
     'gemini-2.5-flash',
     'gemini-2.0-flash',
+    'gemini-2.0-flash-lite',
     'gemini-1.5-flash',
 ]
 
@@ -73,6 +78,69 @@ def _init_gemini(api_key_override: str | None = None) -> bool:
         return False
 
 
+def _gemini_rest_generate(
+    contents: list[dict],
+    api_key: str,
+    system_instruction: str | None = None,
+    temperature: float = 0.6,
+    max_tokens: int = 1500,
+) -> tuple[str, str]:
+    """Call Gemini v1beta REST generateContent directly. Returns (text, model_name)."""
+    payload: dict = {
+        'contents': contents,
+        'generationConfig': {
+            'temperature': temperature,
+            'maxOutputTokens': max_tokens,
+        },
+    }
+    if system_instruction:
+        payload['systemInstruction'] = {
+            'parts': [{'text': system_instruction}],
+        }
+
+    body = json.dumps(payload).encode('utf-8')
+    last_err = 'Unknown Gemini error'
+
+    for model_name in _candidate_models():
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{urllib.parse.quote(model_name, safe='.-_')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            candidates = data.get('candidates') or []
+            if candidates:
+                parts = (candidates[0].get('content') or {}).get('parts') or []
+                text = ''.join(p.get('text', '') for p in parts).strip()
+                if text:
+                    return text, model_name
+            last_err = f'Empty response from {model_name}'
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode('utf-8', errors='ignore')
+            try:
+                err_json = json.loads(err_body)
+                msg = (err_json.get('error') or {}).get('message') or err_body
+            except Exception:
+                msg = err_body or str(exc)
+            last_err = f'{model_name} HTTP {exc.code}: {msg}'
+            logger.warning(f'Gemini REST error: {last_err}')
+            # Invalid API key (400/403) won't succeed on other models
+            if exc.code in (400, 401, 403) and 'API key' in msg:
+                raise RuntimeError(msg)
+        except Exception as exc:
+            last_err = f'{model_name}: {exc}'
+            logger.warning(f'Gemini REST exception: {last_err}')
+
+    raise RuntimeError(last_err)
+
+
 def _call_gemini(
     prompt: str,
     temperature: float = 0.7,
@@ -84,23 +152,13 @@ def _call_gemini(
     if not api_key:
         raise RuntimeError('Gemini API not available. Check GEMINI_API_KEY.')
 
-    import google.generativeai as genai  # type: ignore
-    genai.configure(api_key=api_key)
-    cfg = genai.types.GenerationConfig(
+    contents = [{'role': 'user', 'parts': [{'text': prompt}]}]
+    return _gemini_rest_generate(
+        contents,
+        api_key=api_key,
         temperature=temperature,
-        max_output_tokens=max_tokens,
+        max_tokens=max_tokens,
     )
-    last_exc = None
-    for model_name in _candidate_models():
-        try:
-            model = genai.GenerativeModel(model_name)
-            response = model.generate_content(prompt, generation_config=cfg)
-            return response.text.strip(), model_name
-        except Exception as exc:
-            last_exc = exc
-            logger.warning(f'Gemini model {model_name} failed: {exc}')
-
-    raise RuntimeError(f'Gemini API error: {last_exc}') from last_exc
 
 
 # ─── 1. Proposal Generator ────────────────────────────────────
@@ -671,16 +729,72 @@ def classify_research_domain(text: str) -> dict:
 
 # ─── 5. AI Chat Assistant ─────────────────────────────────────
 
-CHAT_SYSTEM = """You are ResearchFund AI Assistant — an expert in:
-- Academic research proposal writing
-- Research funding opportunities (NSF, NIH, ERC, DST, Welcome Trust, Gates Foundation, etc.)
-- Grant application processes and eligibility requirements
-- Research methodologies and academic writing best practices
-- Budget planning for research grants
+CHAT_SYSTEM = """You are ResearchFund AI Assistant — an expert academic research and grant-writing assistant.
+Always answer the user's EXACT question directly, concisely, and accurately.
+- Never repeat generic welcome menus or give unrelated canned replies.
+- When Proposal Builder Context is provided (title, domain, etc.), tailor your answer directly to that topic (for example, write a real Problem Statement, Objectives, Methodology, or Budget for that title).
+- When relevant funding grants from the database are provided below, reference those accurate grants instead of inventing fake grants.
+- Use clear formatting with short paragraphs or bullet points."""
 
-Respond concisely (2–4 paragraphs max), use bullet points where helpful,
-and always be helpful, professional, and encouraging.
-If asked about specific funding deadlines, remind the user to verify on the official website."""
+
+def _build_strict_contents(history: list[dict] | None, user_message: str) -> list[dict]:
+    """Build strictly alternating user/model contents ending with the current user_message."""
+    contents: list[dict] = []
+    for item in history or []:
+        if not isinstance(item, dict):
+            continue
+        role = item.get('role')
+        if role not in ('user', 'model'):
+            continue
+        parts = item.get('parts') or []
+        text = str(parts[0]).strip() if parts else ''
+        if not text:
+            continue
+        # Merge consecutive same-role messages to guarantee strict alternation
+        if contents and contents[-1]['role'] == role:
+            contents[-1]['parts'][0]['text'] += '\n' + text
+        else:
+            contents.append({'role': role, 'parts': [{'text': text}]})
+
+    # Remove trailing user message if frontend accidentally included the current message in history
+    if contents and contents[-1]['role'] == 'user' and contents[-1]['parts'][0]['text'].strip() == user_message.strip():
+        contents.pop()
+
+    if contents and contents[-1]['role'] == 'user':
+        contents[-1]['parts'][0]['text'] += '\n' + user_message
+    else:
+        contents.append({'role': 'user', 'parts': [{'text': user_message}]})
+
+    # Gemini requires first turn to be 'user'
+    while contents and contents[0]['role'] != 'user':
+        contents.pop(0)
+
+    return contents
+
+
+def _relevant_grants_context(query: str) -> str:
+    """Fetch top relevant open grants from DB to ground Gemini responses."""
+    try:
+        from app.models.funding import FundingOpportunity
+        opps = FundingOpportunity.query.filter(
+            FundingOpportunity.status.in_(['open', 'closing-soon'])
+        ).all()
+        if not opps:
+            return ''
+        opp_dicts = [o.to_dict() for o in opps]
+        matches = compute_funding_recommendations(query, opp_dicts, top_n=5)
+        if not matches:
+            matches = opp_dicts[:5]
+        lines = []
+        for m in matches:
+            sym = '₹' if m.get('currency') == 'INR' else '$'
+            amt = int(m.get('amount') or 0)
+            lines.append(
+                f"- {m['title']} | {m.get('organization')} | Domain: {m.get('domain')} | {sym}{amt:,} | Deadline: {m.get('deadline') or 'Open'}"
+            )
+        return "\n".join(lines)
+    except Exception:
+        return ''
 
 
 def _format_proposal_context(context: dict | None) -> str:
@@ -713,34 +827,41 @@ def chat_with_assistant_meta(
     api_key_override: str | None = None,
 ) -> tuple[str, bool, str | None]:
     """
-    Multi-turn AI chat assistant using Gemini (with context & model fallback),
-    falling back to local research intelligence when no Gemini key is available.
+    Multi-turn AI chat assistant using Gemini REST API (with strict alternation,
+    proposal context, database grounding, and model fallback).
     Returns: (reply_text, used_gemini, model_name)
     """
     api_key = _resolve_api_key(api_key_override)
     ctx_block = _format_proposal_context(context)
     if api_key:
+        system_parts = [CHAT_SYSTEM]
+        if ctx_block:
+            system_parts.append(f"Proposal Builder Context:\n{ctx_block}")
+        if any(w in user_message.lower() for w in ['fund', 'grant', 'opportun', 'suggest', 'recommend', 'deadline', 'eligib']):
+            grants_ctx = _relevant_grants_context(
+                f"{user_message} {context.get('domain', '') if isinstance(context, dict) else ''}".strip()
+            )
+            if grants_ctx:
+                system_parts.append(f"Available Database Funding Opportunities:\n{grants_ctx}")
+
+        system_instruction = "\n\n".join(system_parts)
+        contents = _build_strict_contents(history, user_message)
         try:
-            import google.generativeai as genai  # type: ignore
-            genai.configure(api_key=api_key)
-            system_msg = CHAT_SYSTEM
-            if ctx_block:
-                system_msg += f"\n\nCurrent Proposal Builder Context:\n{ctx_block}"
-
-            prompt_msg = user_message if history else f"{system_msg}\n\nUser Question: {user_message}"
-            if history and ctx_block:
-                prompt_msg = f"[Current Proposal Context]\n{ctx_block}\n\nUser Question: {user_message}"
-
-            for model_name in _candidate_models():
-                try:
-                    model = genai.GenerativeModel(model_name)
-                    chat = model.start_chat(history=history or [])
-                    response = chat.send_message(prompt_msg)
-                    return response.text.strip(), True, model_name
-                except Exception as inner_exc:
-                    logger.warning(f'Chat model {model_name} failed: {inner_exc}')
+            text, model_name = _gemini_rest_generate(
+                contents,
+                api_key=api_key,
+                system_instruction=system_instruction,
+                temperature=0.6,
+                max_tokens=1500,
+            )
+            return text, True, model_name
         except Exception as exc:
             logger.warning(f'Chat assistant Gemini call failed: {exc}')
+            if api_key_override:
+                return (
+                    f"⚠️ Gemini API could not process your request: {exc}\n\n"
+                    "Please check your Gemini API key or quota at https://aistudio.google.com/app/apikey."
+                ), False, None
 
     # ── Local intelligent fallback ────────────────────────────
     return _rule_based_chat(user_message, context=context), False, None

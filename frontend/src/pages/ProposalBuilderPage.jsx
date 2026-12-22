@@ -409,7 +409,7 @@ export default function ProposalBuilderPage() {
     }
     if (typeof customMsg !== 'string') setChatInput('');
     setChatMessages((prev) => [...prev, { role: 'user', text: msg }]);
-    const nextHistory = [...chatHistory, { role: 'user', parts: [msg] }];
+    const priorHistory = chatHistory.slice(-10);
     setChatLoading(true);
     const context = {
       title: form.title,
@@ -423,14 +423,18 @@ export default function ProposalBuilderPage() {
       currency: form.currency,
     };
     try {
-      const res = await AIApi.chat(msg, nextHistory.slice(-10), context);
+      const res = await AIApi.chat(msg, priorHistory, context);
       const reply = res.reply || 'Sorry, I could not generate a response.';
-      if (res.used_gemini) setGeminiLive(true);
+      setGeminiLive(Boolean(res.used_gemini));
       setChatMessages((prev) => [
         ...prev,
         { role: 'bot', text: reply, usedGemini: Boolean(res.used_gemini), model: res.model },
       ]);
-      setChatHistory([...nextHistory, { role: 'model', parts: [reply] }]);
+      setChatHistory([
+        ...priorHistory,
+        { role: 'user', parts: [msg] },
+        { role: 'model', parts: [reply] },
+      ]);
     } catch (err) {
       setChatMessages((prev) => [
         ...prev,
@@ -1109,7 +1113,25 @@ export default function ProposalBuilderPage() {
                     whiteSpace: 'pre-wrap',
                   }}
                 >
-                  {m.role === 'bot' ? renderInlineMarkdown(m.text) : m.text}
+                  {m.role === 'bot' ? (
+                    <>
+                      {renderInlineMarkdown(m.text)}
+                      {m.usedGemini !== undefined && (
+                        <div
+                          style={{
+                            fontSize: '.68rem',
+                            color: 'var(--text-muted)',
+                            marginTop: '6px',
+                            opacity: 0.85,
+                          }}
+                        >
+                          {m.usedGemini ? `✨ ${m.model || 'Gemini'}` : '⚡ Local AI'}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    m.text
+                  )}
                 </div>
               ))}
               {chatLoading && (
