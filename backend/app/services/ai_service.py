@@ -34,10 +34,14 @@ _gemini_ready  = False
 
 DEFAULT_GEMINI_MODELS = [
     'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-flash-latest',
     'gemini-2.0-flash',
     'gemini-2.0-flash-lite',
+    'gemini-1.5-flash-latest',
     'gemini-1.5-flash',
 ]
+_DISCOVERED_MODELS_CACHE: dict[str, list[str]] = {}
 
 
 def _resolve_api_key(api_key_override: str | None = None) -> str:
@@ -47,9 +51,60 @@ def _resolve_api_key(api_key_override: str | None = None) -> str:
     return key
 
 
-def _candidate_models() -> list[str]:
+def _discover_models(api_key: str) -> list[str]:
+    """Query Gemini ListModels for models supporting generateContent on this API key."""
+    if not api_key:
+        return []
+    cache_key = api_key[:16]
+    if cache_key in _DISCOVERED_MODELS_CACHE:
+        return _DISCOVERED_MODELS_CACHE[cache_key]
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key, safe='')}"
+    try:
+        req = urllib.request.Request(url, method='GET')
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        available = []
+        skip_terms = ('embedding', 'aqa', 'imagen', 'veo', 'tts', 'audio', 'robotics', 'computer-use', 'image')
+        for m in data.get('models') or []:
+            methods = m.get('supportedGenerationMethods') or []
+            if 'generateContent' not in methods:
+                continue
+            short = (m.get('name') or '').split('/')[-1]
+            low = short.lower()
+            if not short or any(t in low for t in skip_terms):
+                continue
+            if 'gemini' in low or 'gemma' in low:
+                available.append(short)
+
+        # Rank preferred flash/pro text models first
+        def _rank(name: str) -> tuple[int, str]:
+            low = name.lower()
+            if low == 'gemini-2.5-flash': return (0, low)
+            if low == 'gemini-2.5-flash-lite': return (1, low)
+            if low == 'gemini-flash-latest': return (2, low)
+            if low == 'gemini-2.0-flash': return (3, low)
+            if low == 'gemini-2.0-flash-lite': return (4, low)
+            if '2.5-flash' in low: return (5, low)
+            if '2.0-flash' in low: return (6, low)
+            if 'flash' in low: return (7, low)
+            if 'gemini-2.5-pro' in low: return (8, low)
+            if 'gemini' in low: return (9, low)
+            return (10, low)
+
+        available.sort(key=_rank)
+        if available:
+            _DISCOVERED_MODELS_CACHE[cache_key] = available[:8]
+            return _DISCOVERED_MODELS_CACHE[cache_key]
+    except Exception as exc:
+        logger.warning(f'Gemini ListModels failed: {exc}')
+    return []
+
+
+def _candidate_models(api_key: str | None = None) -> list[str]:
     env_model = os.getenv('GEMINI_MODEL', '').strip()
-    ordered = ([env_model] if env_model else []) + DEFAULT_GEMINI_MODELS
+    discovered = _discover_models(api_key) if api_key else []
+    ordered = ([env_model] if env_model else []) + discovered + DEFAULT_GEMINI_MODELS
     seen = []
     for m in ordered:
         if m and m not in seen:
@@ -67,7 +122,7 @@ def _init_gemini(api_key_override: str | None = None) -> bool:
     try:
         import google.generativeai as genai  # type: ignore
         genai.configure(api_key=api_key)
-        model_name = _candidate_models()[0]
+        model_name = _candidate_models(api_key)[0]
         _gemini_client = genai
         _gemini_model  = genai.GenerativeModel(model_name)
         if not api_key_override:
@@ -99,9 +154,9 @@ def _gemini_rest_generate(
         }
 
     body = json.dumps(payload).encode('utf-8')
-    last_err = 'Unknown Gemini error'
+    errors: list[str] = []
 
-    for model_name in _candidate_models():
+    for model_name in _candidate_models(api_key):
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{urllib.parse.quote(model_name, safe='.-_')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
@@ -121,7 +176,7 @@ def _gemini_rest_generate(
                 text = ''.join(p.get('text', '') for p in parts).strip()
                 if text:
                     return text, model_name
-            last_err = f'Empty response from {model_name}'
+            errors.append(f'{model_name}: empty response')
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode('utf-8', errors='ignore')
             try:
@@ -129,16 +184,18 @@ def _gemini_rest_generate(
                 msg = (err_json.get('error') or {}).get('message') or err_body
             except Exception:
                 msg = err_body or str(exc)
-            last_err = f'{model_name} HTTP {exc.code}: {msg}'
-            logger.warning(f'Gemini REST error: {last_err}')
+            err_str = f'{model_name} HTTP {exc.code}: {msg}'
+            errors.append(err_str)
+            logger.warning(f'Gemini REST error: {err_str}')
             # Invalid API key (400/403) won't succeed on other models
-            if exc.code in (400, 401, 403) and 'API key' in msg:
+            if exc.code in (400, 401, 403) and ('API key' in msg or 'API_KEY' in msg):
                 raise RuntimeError(msg)
         except Exception as exc:
-            last_err = f'{model_name}: {exc}'
-            logger.warning(f'Gemini REST exception: {last_err}')
+            err_str = f'{model_name}: {exc}'
+            errors.append(err_str)
+            logger.warning(f'Gemini REST exception: {err_str}')
 
-    raise RuntimeError(last_err)
+    raise RuntimeError(' | '.join(errors[:3]) if errors else 'Gemini API request failed.')
 
 
 def _call_gemini(
