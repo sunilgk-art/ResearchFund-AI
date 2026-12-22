@@ -3,7 +3,13 @@ import { Link, useSearchParams } from 'react-router-dom';
 import AppShell from '../components/AppShell';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { AIApi, FundingAPI, ProposalAPI } from '../services/api';
+import {
+  AIApi,
+  FundingAPI,
+  ProposalAPI,
+  getStoredGeminiKey,
+  setStoredGeminiKey,
+} from '../services/api';
 import { RESEARCH_DOMAINS } from '../data/sampleData';
 
 const STEPS = [
@@ -77,6 +83,15 @@ export default function ProposalBuilderPage() {
   ]);
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
+  const [geminiLive, setGeminiLive] = useState(false);
+  const [showKeyBox, setShowKeyBox] = useState(false);
+  const [geminiKey, setGeminiKey] = useState(() => getStoredGeminiKey());
+
+  const refreshAiStatus = () => {
+    AIApi.status()
+      .then((s) => setGeminiLive(Boolean(s?.gemini_available)))
+      .catch(() => {});
+  };
 
   const loadPrevious = async () => {
     if (!isAuthenticated) return;
@@ -89,6 +104,7 @@ export default function ProposalBuilderPage() {
   };
 
   useEffect(() => {
+    refreshAiStatus();
     if (!isAuthenticated) return;
     FundingAPI.list({ per_page: 50 })
       .then((res) => setSavedOpps(res.data || []))
@@ -395,10 +411,25 @@ export default function ProposalBuilderPage() {
     setChatMessages((prev) => [...prev, { role: 'user', text: msg }]);
     const nextHistory = [...chatHistory, { role: 'user', parts: [msg] }];
     setChatLoading(true);
+    const context = {
+      title: form.title,
+      domain: form.domain,
+      pi_name: form.pi_name,
+      institution: form.institution,
+      problem_statement: form.problem_statement,
+      objectives: form.objectives,
+      methodology: form.methodology,
+      budget_total: form.budget_total,
+      currency: form.currency,
+    };
     try {
-      const res = await AIApi.chat(msg, nextHistory.slice(-10));
+      const res = await AIApi.chat(msg, nextHistory.slice(-10), context);
       const reply = res.reply || 'Sorry, I could not generate a response.';
-      setChatMessages((prev) => [...prev, { role: 'bot', text: reply }]);
+      if (res.used_gemini) setGeminiLive(true);
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'bot', text: reply, usedGemini: Boolean(res.used_gemini), model: res.model },
+      ]);
       setChatHistory([...nextHistory, { role: 'model', parts: [reply] }]);
     } catch (err) {
       setChatMessages((prev) => [
@@ -977,10 +1008,77 @@ export default function ProposalBuilderPage() {
 
           {/* Chat */}
           <div className="card" style={{ marginTop: '20px', padding: '20px' }}>
-            <h4 style={{ fontSize: '.95rem', marginBottom: '4px' }}>💬 AI Chat Assistant</h4>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+                marginBottom: '4px',
+              }}
+            >
+              <h4 style={{ fontSize: '.95rem', margin: 0 }}>💬 AI Chat Assistant</h4>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span className={`badge ${geminiLive ? 'badge-success' : 'badge-warning'}`}>
+                  {geminiLive ? '✨ Gemini Live' : '⚡ Local AI'}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  style={{ padding: '3px 8px', fontSize: '.74rem' }}
+                  onClick={() => setShowKeyBox((v) => !v)}
+                  title="Configure Gemini API key"
+                >
+                  🔑 Key
+                </button>
+              </div>
+            </div>
             <p style={{ fontSize: '.78rem', color: 'var(--text-muted)', marginBottom: '12px' }}>
               Ask about proposals, funding, or methodology
             </p>
+
+            {showKeyBox && (
+              <div
+                style={{
+                  background: 'var(--bg-pale)',
+                  border: '1px solid var(--border)',
+                  borderRadius: '10px',
+                  padding: '10px',
+                  marginBottom: '10px',
+                  fontSize: '.78rem',
+                }}
+              >
+                <div style={{ marginBottom: '6px', color: 'var(--text-mid)' }}>
+                  Paste your Gemini API key (
+                  <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer">
+                    Get key ↗
+                  </a>
+                  ):
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <input
+                    type="password"
+                    className="form-control"
+                    style={{ fontSize: '.8rem', padding: '6px 10px' }}
+                    placeholder="AIza..."
+                    value={geminiKey}
+                    onChange={(e) => setGeminiKey(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      setStoredGeminiKey(geminiKey);
+                      refreshAiStatus();
+                      setShowKeyBox(false);
+                      toast.success(geminiKey.trim() ? 'Gemini API key saved!' : 'Gemini API key cleared.');
+                    }}
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            )}
             <div
               ref={chatBoxRef}
               style={{

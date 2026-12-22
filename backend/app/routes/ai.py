@@ -52,8 +52,9 @@ def _check_rate_limit(user_id: int) -> bool:
 @ai_bp.route('/status', methods=['GET'])
 def ai_status():
     """Return AI availability status (no auth required)."""
-    from app.services.ai_service import gemini_available
-    gemini_ok = gemini_available()
+    from app.services.ai_service import gemini_available, _candidate_models
+    api_key_override = (request.headers.get('X-Gemini-Api-Key') or '').strip() or None
+    gemini_ok = bool(api_key_override) or gemini_available()
     nlp_ok    = True
     try:
         from sklearn.feature_extraction.text import TfidfVectorizer  # noqa: F401
@@ -64,7 +65,7 @@ def ai_status():
     return ok({
         'gemini_available': gemini_ok,
         'nlp_available':    nlp_ok,
-        'model':            os.getenv('GEMINI_MODEL', 'gemini-1.5-flash') if gemini_ok else None,
+        'model':            _candidate_models()[0] if gemini_ok else None,
         'features': {
             'proposal_generation':    gemini_ok,
             'funding_recommendation': nlp_ok,
@@ -118,8 +119,9 @@ def generate_proposal():
     if not (proposal.research_title or '').strip():
         return error('Research title is required.', 400)
 
+    api_key_override = (request.headers.get('X-Gemini-Api-Key') or data.get('api_key') or '').strip() or None
     try:
-        generated_text = generate_proposal_text(proposal)
+        generated_text = generate_proposal_text(proposal, api_key_override=api_key_override)
         ai_score       = compute_ai_score(proposal)
     except RuntimeError as exc:
         return error(str(exc), 503)
@@ -137,7 +139,7 @@ def generate_proposal():
         'generated_text': generated_text,
         'ai_score':       ai_score,
         'proposal_id':    proposal.proposal_id if proposal_id else None,
-        'used_gemini':    bool(os.getenv('GEMINI_API_KEY', '').strip()),
+        'used_gemini':    bool(api_key_override or os.getenv('GEMINI_API_KEY', '').strip()),
     })
 
 
@@ -273,9 +275,9 @@ def classify_domain():
 def chat():
     """
     AI chat assistant for research funding guidance.
-    Body: { "message": "...", "history": [{role, parts}, …] }
+    Body: { "message": "...", "history": [{role, parts}, …], "context": {...} }
     """
-    from app.services.ai_service import chat_with_assistant
+    from app.services.ai_service import chat_with_assistant_meta
     current_user = request.current_user
 
     if not _check_rate_limit(current_user.user_id):
@@ -284,6 +286,8 @@ def chat():
     data    = request.get_json(silent=True) or {}
     message = (data.get('message') or '').strip()
     history = data.get('history') or []
+    context = data.get('context') if isinstance(data.get('context'), dict) else None
+    api_key_override = (request.headers.get('X-Gemini-Api-Key') or data.get('api_key') or '').strip() or None
 
     if not message:
         return error('Message cannot be empty.', 400)
@@ -302,9 +306,18 @@ def chat():
                 })
 
     try:
-        reply = chat_with_assistant(message, clean_history or None)
+        reply, used_gemini, model_used = chat_with_assistant_meta(
+            message,
+            clean_history or None,
+            context=context,
+            api_key_override=api_key_override,
+        )
     except Exception:
         logger.exception('Chat error')
         return error('Chat assistant unavailable. Please try again.', 500)
 
-    return ok({'reply': reply})
+    return ok({
+        'reply': reply,
+        'used_gemini': used_gemini,
+        'model': model_used,
+    })

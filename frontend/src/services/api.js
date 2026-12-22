@@ -19,11 +19,31 @@ export function setStoredUser(user) {
   else localStorage.removeItem(USER_KEY);
 }
 
+const GEMINI_KEY_STORAGE = 'rfp_gemini_key';
+
+export function getStoredGeminiKey() {
+  try {
+    return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredGeminiKey(key) {
+  const cleaned = (key || '').trim();
+  if (cleaned) localStorage.setItem(GEMINI_KEY_STORAGE, cleaned);
+  else localStorage.removeItem(GEMINI_KEY_STORAGE);
+}
+
 async function request(method, path, body = null) {
   const headers = { 'Content-Type': 'application/json' };
   const user = getStoredUser();
   if (user?.token) {
     headers.Authorization = `Bearer ${user.token}`;
+  }
+  const geminiKey = getStoredGeminiKey();
+  if (geminiKey && path.startsWith('/ai/')) {
+    headers['X-Gemini-Api-Key'] = geminiKey;
   }
 
   const opts = { method, headers, credentials: 'include' };
@@ -239,8 +259,8 @@ export const AIApi = {
     const res = await request('POST', '/ai/classify-domain', { text });
     return res.data;
   },
-  async chat(message, history = []) {
-    const res = await request('POST', '/ai/chat', { message, history });
+  async chat(message, history = [], context = null) {
+    const res = await request('POST', '/ai/chat', { message, history, context });
     return res.data;
   },
 };

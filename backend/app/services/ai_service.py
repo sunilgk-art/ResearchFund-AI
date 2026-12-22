@@ -23,56 +23,84 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# ─── Gemini client (lazy-init) ────────────────────────────────
+# ─── Gemini client helpers ────────────────────────────────────
 _gemini_client = None
 _gemini_model  = None
 _gemini_ready  = False
 
+DEFAULT_GEMINI_MODELS = [
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-1.5-flash',
+]
 
-def _init_gemini() -> bool:
-    """Initialise the Gemini client once; return True if ready."""
+
+def _resolve_api_key(api_key_override: str | None = None) -> str:
+    key = (api_key_override or os.getenv('GEMINI_API_KEY', '')).strip()
+    if not key or key == 'your_gemini_api_key_here':
+        return ''
+    return key
+
+
+def _candidate_models() -> list[str]:
+    env_model = os.getenv('GEMINI_MODEL', '').strip()
+    ordered = ([env_model] if env_model else []) + DEFAULT_GEMINI_MODELS
+    seen = []
+    for m in ordered:
+        if m and m not in seen:
+            seen.append(m)
+    return seen
+
+
+def _init_gemini(api_key_override: str | None = None) -> bool:
+    """Initialise the Gemini client; return True if an API key is configured."""
     global _gemini_client, _gemini_model, _gemini_ready
-    if _gemini_ready:
-        return True
-    if _gemini_ready is None:          # already failed
-        return False
-
-    api_key = os.getenv('GEMINI_API_KEY', '').strip()
-    if not api_key or api_key == 'your_gemini_api_key_here':
-        logger.warning('GEMINI_API_KEY not set — AI features will use fallback mode.')
-        _gemini_ready = None
+    api_key = _resolve_api_key(api_key_override)
+    if not api_key:
         return False
 
     try:
         import google.generativeai as genai  # type: ignore
         genai.configure(api_key=api_key)
-        model_name = os.getenv('GEMINI_MODEL', 'gemini-1.5-flash')
+        model_name = _candidate_models()[0]
         _gemini_client = genai
         _gemini_model  = genai.GenerativeModel(model_name)
-        _gemini_ready  = True
-        logger.info(f'Gemini initialised with model: {model_name}')
+        if not api_key_override:
+            _gemini_ready = True
         return True
     except Exception as exc:
         logger.error(f'Gemini init failed: {exc}')
-        _gemini_ready = None
         return False
 
 
-def _call_gemini(prompt: str, temperature: float = 0.7, max_tokens: int = 2048) -> str:
-    """Call Gemini and return the text response. Raises RuntimeError on failure."""
-    if not _init_gemini():
-        raise RuntimeError('Gemini API not available. Check GEMINI_API_KEY in .env.')
-    try:
-        import google.generativeai as genai  # type: ignore
-        cfg = genai.types.GenerationConfig(
-            temperature=temperature,
-            max_output_tokens=max_tokens,
-        )
-        response = _gemini_model.generate_content(prompt, generation_config=cfg)
-        return response.text.strip()
-    except Exception as exc:
-        logger.error(f'Gemini call failed: {exc}')
-        raise RuntimeError(f'Gemini API error: {exc}') from exc
+def _call_gemini(
+    prompt: str,
+    temperature: float = 0.7,
+    max_tokens: int = 2048,
+    api_key_override: str | None = None,
+) -> tuple[str, str]:
+    """Call Gemini with automatic model fallback. Returns (text, model_name)."""
+    api_key = _resolve_api_key(api_key_override)
+    if not api_key:
+        raise RuntimeError('Gemini API not available. Check GEMINI_API_KEY.')
+
+    import google.generativeai as genai  # type: ignore
+    genai.configure(api_key=api_key)
+    cfg = genai.types.GenerationConfig(
+        temperature=temperature,
+        max_output_tokens=max_tokens,
+    )
+    last_exc = None
+    for model_name in _candidate_models():
+        try:
+            model = genai.GenerativeModel(model_name)
+            response = model.generate_content(prompt, generation_config=cfg)
+            return response.text.strip(), model_name
+        except Exception as exc:
+            last_exc = exc
+            logger.warning(f'Gemini model {model_name} failed: {exc}')
+
+    raise RuntimeError(f'Gemini API error: {last_exc}') from last_exc
 
 
 # ─── 1. Proposal Generator ────────────────────────────────────
@@ -84,7 +112,7 @@ Be specific, professional, and academically rigorous.
 Follow the exact section structure requested."""
 
 
-def generate_proposal_text(proposal: 'Proposal') -> str:
+def generate_proposal_text(proposal: 'Proposal', api_key_override: str | None = None) -> str:
     """
     Generate a full research proposal using Gemini.
     Falls back to the structured template generator if Gemini is unavailable.
@@ -101,7 +129,7 @@ def generate_proposal_text(proposal: 'Proposal') -> str:
     if proposal.budget_total and float(proposal.budget_total) > 0:
         budget_str = f"{proposal.currency or 'USD'} {float(proposal.budget_total):,.0f}"
 
-    if _init_gemini():
+    if _resolve_api_key(api_key_override):
         prompt = f"""{PROPOSAL_SYSTEM}
 
 Generate a complete structured research funding proposal with these exact sections:
@@ -132,7 +160,8 @@ Write 150-250 words per section. Use formal academic language suitable for a fun
 Make the proposal specific to the domain and compelling to reviewers."""
 
         try:
-            return _call_gemini(prompt, temperature=0.65, max_tokens=3000)
+            text, _ = _call_gemini(prompt, temperature=0.65, max_tokens=3000, api_key_override=api_key_override)
+            return text
         except RuntimeError as exc:
             logger.warning(f'Gemini proposal generation failed, using template: {exc}')
 
@@ -654,61 +683,123 @@ and always be helpful, professional, and encouraging.
 If asked about specific funding deadlines, remind the user to verify on the official website."""
 
 
-def chat_with_assistant(user_message: str, history: list[dict] | None = None) -> str:
-    """
-    Multi-turn AI chat assistant for research funding guidance.
-    history: list of {"role": "user"|"model", "parts": [text]}
-    """
-    if _init_gemini():
-        try:
-            # Build history for multi-turn context
-            full_history = [{"role": "user", "parts": [CHAT_SYSTEM + "\n\nUser: " + user_message]}]
-            if history:
-                # Prepend real history (skip first system injection)
-                full_history = history + [{"role": "user", "parts": [user_message]}]
+def _format_proposal_context(context: dict | None) -> str:
+    if not isinstance(context, dict):
+        return ''
+    parts = []
+    if context.get('title'):
+        parts.append(f"Title: {context['title']}")
+    if context.get('domain'):
+        parts.append(f"Domain: {context['domain']}")
+    if context.get('pi_name'):
+        parts.append(f"PI: {context['pi_name']}")
+    if context.get('institution'):
+        parts.append(f"Institution: {context['institution']}")
+    if context.get('problem_statement'):
+        parts.append(f"Current Problem Statement: {str(context['problem_statement'])[:500]}")
+    if context.get('objectives'):
+        parts.append(f"Current Objectives: {str(context['objectives'])[:400]}")
+    if context.get('methodology'):
+        parts.append(f"Current Methodology: {str(context['methodology'])[:400]}")
+    if context.get('budget_total'):
+        parts.append(f"Budget: {context.get('currency', 'USD')} {context['budget_total']}")
+    return "\n".join(parts)
 
-            chat = _gemini_model.start_chat(history=full_history[:-1] if len(full_history) > 1 else [])
-            response = chat.send_message(
-                (CHAT_SYSTEM + '\n\n' + user_message) if not history else user_message
-            )
-            return response.text.strip()
+
+def chat_with_assistant_meta(
+    user_message: str,
+    history: list[dict] | None = None,
+    context: dict | None = None,
+    api_key_override: str | None = None,
+) -> tuple[str, bool, str | None]:
+    """
+    Multi-turn AI chat assistant using Gemini (with context & model fallback),
+    falling back to local research intelligence when no Gemini key is available.
+    Returns: (reply_text, used_gemini, model_name)
+    """
+    api_key = _resolve_api_key(api_key_override)
+    ctx_block = _format_proposal_context(context)
+    if api_key:
+        try:
+            import google.generativeai as genai  # type: ignore
+            genai.configure(api_key=api_key)
+            system_msg = CHAT_SYSTEM
+            if ctx_block:
+                system_msg += f"\n\nCurrent Proposal Builder Context:\n{ctx_block}"
+
+            prompt_msg = user_message if history else f"{system_msg}\n\nUser Question: {user_message}"
+            if history and ctx_block:
+                prompt_msg = f"[Current Proposal Context]\n{ctx_block}\n\nUser Question: {user_message}"
+
+            for model_name in _candidate_models():
+                try:
+                    model = genai.GenerativeModel(model_name)
+                    chat = model.start_chat(history=history or [])
+                    response = chat.send_message(prompt_msg)
+                    return response.text.strip(), True, model_name
+                except Exception as inner_exc:
+                    logger.warning(f'Chat model {model_name} failed: {inner_exc}')
         except Exception as exc:
             logger.warning(f'Chat assistant Gemini call failed: {exc}')
 
-    # ── Rule-based fallback ───────────────────────────────────
-    return _rule_based_chat(user_message)
+    # ── Local intelligent fallback ────────────────────────────
+    return _rule_based_chat(user_message, context=context), False, None
 
 
-def _rule_based_chat(message: str) -> str:
-    """Intelligent local research assistant using DB grants, TF-IDF matching, and domain classification."""
+def chat_with_assistant(
+    user_message: str,
+    history: list[dict] | None = None,
+    context: dict | None = None,
+    api_key_override: str | None = None,
+) -> str:
+    reply, _, _ = chat_with_assistant_meta(
+        user_message, history=history, context=context, api_key_override=api_key_override
+    )
+    return reply
+
+
+def _rule_based_chat(message: str, context: dict | None = None) -> str:
+    """Intelligent local research assistant using proposal context, DB grants, TF-IDF matching, and domain classification."""
     msg = message.lower().strip()
+    ctx = context if isinstance(context, dict) else {}
+    ctx_title = (ctx.get('title') or '').strip()
+    ctx_domain = (ctx.get('domain') or '').strip() or 'your research domain'
 
     if msg in {'hi', 'hello', 'hey', 'hii', 'help', 'start'}:
         return (
             "Hello! I'm your ResearchFund AI Assistant. Ask me a specific question such as:\n\n"
             "- **Suggest AI or Healthcare grants** (searches live database opportunities)\n"
-            "- **How to write methodology / problem statement / abstract**\n"
-            "- **How to plan and justify a grant budget**\n"
-            "- **How to improve my AI proposal score**\n"
-            "- **Eligibility rules and deadline strategies**"
-        )
-
-    if any(w in msg for w in ['method', 'experiment', 'dataset', 'evaluat', 'design', 'approach']):
-        return (
-            "Tips for a strong **Research Methodology** section:\n\n"
-            "- **Research Design** – State clearly whether your study is experimental, observational, or simulation-based.\n"
-            "- **Datasets & Tools** – Name specific benchmarks, sample sizes, hardware, or clinical cohorts.\n"
-            "- **Validation Metrics** – Define quantitative KPIs (e.g., accuracy, F1-score, RMSE, p-values) and baselines.\n"
-            "- **Risk Mitigation** – Briefly address potential failure modes or data privacy/IRB compliance."
+            "- **Give me a problem statement** (drafts one from your title & domain)\n"
+            "- **How to write methodology / objectives / abstract**\n"
+            "- **How to plan and justify a grant budget**"
         )
 
     if any(w in msg for w in ['problem', 'gap', 'abstract', 'summary', 'title', 'intro']):
+        if ctx_title or ctx.get('domain'):
+            subject = f"**{ctx_title}**" if ctx_title else f"your project in **{ctx_domain}**"
+            return (
+                f"Here is a draft **Problem Statement** tailored to {subject}:\n\n"
+                f"Despite rapid progress in {ctx_domain}, critical limitations remain in scalability, reliability, "
+                f"and real-world deployment. Existing approaches addressing {ctx_title or ctx_domain} suffer from high operational "
+                f"complexity, limited generalizability across diverse benchmarks, and lack of standardized evaluation.\n\n"
+                f"This project addresses these gaps by designing a rigorous, reproducible framework in {ctx_domain} "
+                f"that achieves measurable performance gains and translates directly into high-impact outcomes."
+            )
         return (
             "Writing a compelling **Problem Statement & Abstract**:\n\n"
             "- **Hook & Context** – Quantify the real-world impact in 1–2 sentences.\n"
             "- **Research Gap** – Explain specifically what existing methods fail to solve.\n"
             "- **Proposed Solution** – Summarize your core innovation and measurable target outcome.\n"
-            "- **Title Tip** – Keep your title specific, keyword-rich, and under 15 words."
+            "- **Tip** – Enter a **Research Title** and **Domain** in Step 1, then ask me again for a custom draft!"
+        )
+
+    if any(w in msg for w in ['method', 'experiment', 'dataset', 'evaluat', 'design', 'approach']):
+        return (
+            f"Recommended **Research Methodology** structure for {ctx_domain}:\n\n"
+            "- **Phase 1: Data & Baseline Setup** – Define datasets, sample sizes, preprocessing, and baseline models/methods.\n"
+            "- **Phase 2: Core System / Experimental Design** – Detail your proposed architecture or experimental protocol.\n"
+            "- **Phase 3: Evaluation & Validation** – Specify quantitative KPIs (e.g., accuracy, F1-score, RMSE, ablation studies).\n"
+            "- **Ethics & Reproducibility** – Note data privacy, IRB/safety compliance, and open-source release."
         )
 
     if any(w in msg for w in ['objective', 'goal', 'aim', 'question', 'hypothes']):
