@@ -17,7 +17,7 @@ export default function AppShell({ children, savedCount = null, oppCount = null 
     if (!isAuthenticated) return;
     NotificationApi.unreadCount()
       .then((c) => setUnreadCount(c))
-      .catch(() => {});
+      .catch(() => { });
   }, [isAuthenticated]);
 
   const handleToggleSidebar = () => {
@@ -56,9 +56,9 @@ export default function AppShell({ children, savedCount = null, oppCount = null 
             <button
               onClick={handleToggleSidebar}
               style={{
-                background: 'rgba(255,255,255,.12)',
-                border: 'none',
-                color: 'var(--white)',
+                background: 'var(--bg-pale)',
+                border: '1px solid var(--border)',
+                color: 'var(--navy)',
                 cursor: 'pointer',
                 fontSize: '1.1rem',
                 width: '36px',
@@ -132,11 +132,11 @@ export default function AppShell({ children, savedCount = null, oppCount = null 
                   <button
                     onClick={() => setNotifOpen((v) => !v)}
                     style={{
-                      background: 'rgba(255,255,255,.12)',
-                      border: 'none',
-                      color: 'var(--white)',
+                      background: 'var(--bg-pale)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--navy)',
                       cursor: 'pointer',
-                      fontSize: '1.1rem',
+                      fontSize: '1.05rem',
                       width: '36px',
                       height: '36px',
                       borderRadius: '8px',
@@ -151,29 +151,30 @@ export default function AppShell({ children, savedCount = null, oppCount = null 
                 <Link
                   to="/profile"
                   style={{
-                    color: 'rgba(255,255,255,.85)',
+                    color: 'var(--navy)',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '6px',
+                    gap: '8px',
                     textDecoration: 'none',
                   }}
                 >
                   <span
                     style={{
-                      width: '30px',
-                      height: '30px',
+                      width: '32px',
+                      height: '32px',
                       borderRadius: '50%',
-                      background: 'linear-gradient(135deg,var(--sky),var(--blue))',
+                      background: 'linear-gradient(135deg,var(--blue),var(--navy))',
+                      color: 'var(--white)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      fontSize: '.8rem',
+                      fontSize: '.78rem',
                       fontWeight: 700,
                     }}
                   >
                     {initials}
                   </span>
-                  <span className="nav-user-name" style={{ fontSize: '.88rem' }}>
+                  <span className="nav-user-name" style={{ fontSize: '.88rem', fontWeight: 600 }}>
                     {displayName.split(' ')[0]}
                   </span>
                 </Link>
@@ -225,9 +226,8 @@ export default function AppShell({ children, savedCount = null, oppCount = null 
             </NavLink>
             <Link
               to="/opportunities"
-              className={`sidebar-link ${
-                location.pathname === '/opportunities' && !isSavedView ? 'active' : ''
-              }`}
+              className={`sidebar-link ${location.pathname === '/opportunities' && !isSavedView ? 'active' : ''
+                }`}
               onClick={() => setSidebarOpen(false)}
             >
               <span className="link-icon">🔍</span> Opportunities
@@ -249,9 +249,8 @@ export default function AppShell({ children, savedCount = null, oppCount = null 
             </NavLink>
             <Link
               to="/profile"
-              className={`sidebar-link ${
-                location.pathname === '/profile' && !isSettingsView ? 'active' : ''
-              }`}
+              className={`sidebar-link ${location.pathname === '/profile' && !isSettingsView ? 'active' : ''
+                }`}
               onClick={() => setSidebarOpen(false)}
             >
               <span className="link-icon">👤</span> My Profile

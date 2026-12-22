@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import AppShell from '../components/AppShell';
 import { useAuth } from '../context/AuthContext';
@@ -21,6 +21,10 @@ export default function ProposalBuilderPage() {
 
   const [step, setStep] = useState(1);
   const [proposalId, setProposalId] = useState(null);
+  const [proposalStatus, setProposalStatus] = useState('draft');
+  const [lastSavedAt, setLastSavedAt] = useState(null);
+  const [editingGenerated, setEditingGenerated] = useState(false);
+  const previewRef = useRef(null);
   const [savedOpps, setSavedOpps] = useState([]);
   const [prevProposals, setPrevProposals] = useState([]);
 
@@ -76,7 +80,7 @@ export default function ProposalBuilderPage() {
   const loadPrevious = async () => {
     if (!isAuthenticated) return;
     try {
-      const res = await ProposalAPI.list({ per_page: 10 });
+      const res = await ProposalAPI.list({ per_page: 25 });
       setPrevProposals(res.data || []);
     } catch {
       // ignore offline
@@ -115,12 +119,48 @@ export default function ProposalBuilderPage() {
     budget_total: form.budget_total ? Number(form.budget_total) : null,
     funding_id: form.funding_id ? Number(form.funding_id) : null,
     budget_breakdown: budgetRows,
+    ...(generatedText ? { generated_content: generatedText } : {}),
   });
+
+  const handleNewProposal = () => {
+    setProposalId(null);
+    setProposalStatus('draft');
+    setLastSavedAt(null);
+    setEditingGenerated(false);
+    setGeneratedText('');
+    setServerAiScore(null);
+    setAnalysis(null);
+    setDomainInfo(null);
+    setStep(1);
+    setForm({
+      title: '',
+      domain: user?.research_domain || user?.domain || '',
+      pi_name: user?.full_name || user?.name || '',
+      institution: user?.institution || '',
+      funding_id: '',
+      problem_statement: '',
+      objectives: '',
+      research_questions: '',
+      literature_review: '',
+      methodology: '',
+      expected_outcomes: '',
+      budget_total: '',
+      currency: 'USD',
+      budget_justification: '',
+      start_date: '',
+      end_date: '',
+      notes: '',
+    });
+    toast.info('Started a new proposal draft.');
+  };
 
   const handleLoadProposal = async (id) => {
     try {
       const full = await ProposalAPI.get(id);
       setProposalId(full.id || full.proposal_id);
+      setProposalStatus(full.status || full.proposal_status || 'draft');
+      setLastSavedAt(full.updated_at ? new Date(full.updated_at).toLocaleTimeString() : null);
+      setEditingGenerated(false);
       setForm({
         title: full.title || full.research_title || '',
         domain: full.domain || full.research_domain || '',
@@ -151,6 +191,19 @@ export default function ProposalBuilderPage() {
     }
   };
 
+  const handleDeleteProposal = async (e, id) => {
+    e.stopPropagation();
+    if (!window.confirm('Delete this saved proposal?')) return;
+    try {
+      await ProposalAPI.remove(id);
+      if (proposalId === id) handleNewProposal();
+      await loadPrevious();
+      toast.info('Proposal deleted.');
+    } catch (err) {
+      toast.error(err.message || 'Could not delete proposal.');
+    }
+  };
+
   const ensureSaved = async () => {
     const payload = collectPayload();
     if (!payload.title.trim()) {
@@ -158,11 +211,14 @@ export default function ProposalBuilderPage() {
     }
     if (proposalId) {
       const updated = await ProposalAPI.update(proposalId, payload);
+      setLastSavedAt(new Date().toLocaleTimeString());
       return updated.id || updated.proposal_id;
     }
     const created = await ProposalAPI.create(payload);
     const newId = created.id || created.proposal_id;
     setProposalId(newId);
+    setProposalStatus(created.status || created.proposal_status || 'draft');
+    setLastSavedAt(new Date().toLocaleTimeString());
     return newId;
   };
 
@@ -171,13 +227,17 @@ export default function ProposalBuilderPage() {
       toast.info('Please login to save proposals to the database.');
       return;
     }
+    if (proposalId && ['submitted', 'approved'].includes(proposalStatus)) {
+      toast.warning('This proposal is already submitted. Click "+ New" to create a new draft.');
+      return;
+    }
     setSaving(true);
     try {
       await ensureSaved();
       await loadPrevious();
-      toast.success('Draft saved!');
+      toast.success('Proposal saved to My Proposals!');
     } catch (err) {
-      toast.error(err.message || 'Could not save draft.');
+      toast.error(err.message || 'Could not save proposal.');
     } finally {
       setSaving(false);
     }
@@ -193,6 +253,10 @@ export default function ProposalBuilderPage() {
       setStep(1);
       return;
     }
+    if (proposalId && ['submitted', 'approved'].includes(proposalStatus)) {
+      toast.warning('Submitted proposals cannot be regenerated. Click "+ New" to create a new one.');
+      return;
+    }
     setGenerating(true);
     try {
       const id = await ensureSaved();
@@ -200,11 +264,14 @@ export default function ProposalBuilderPage() {
       setGeneratedText(res.generated_text || '');
       setServerAiScore(res.ai_score ?? null);
       setUsedGemini(Boolean(res.used_gemini));
+      setEditingGenerated(false);
+      setLastSavedAt(new Date().toLocaleTimeString());
       await loadPrevious();
+      setTimeout(() => previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
       toast.success(
         res.used_gemini
-          ? '✨ Proposal generated by Gemini AI!'
-          : '📄 Proposal generated successfully!'
+          ? '✨ Proposal generated & saved with Gemini AI!'
+          : '📄 Proposal generated & saved to My Proposals!'
       );
     } catch (err) {
       toast.error(err.message || 'Failed to generate proposal.');
@@ -221,6 +288,7 @@ export default function ProposalBuilderPage() {
     setSubmitting(true);
     try {
       await ProposalAPI.submit(proposalId);
+      setProposalStatus('submitted');
       await loadPrevious();
       toast.success('🎉 Proposal submitted successfully!');
     } catch (err) {
@@ -704,7 +772,7 @@ export default function ProposalBuilderPage() {
 
           {/* Generated Proposal Preview */}
           {generatedText && (
-            <div className="card" style={{ marginTop: '24px' }}>
+            <div ref={previewRef} className="card" style={{ marginTop: '24px' }}>
               <div
                 style={{
                   display: 'flex',
@@ -716,44 +784,81 @@ export default function ProposalBuilderPage() {
                 }}
               >
                 <div>
-                  <span className="badge badge-success">
-                    {usedGemini ? '✨ Gemini AI' : '📄 Template Engine'}
-                  </span>
-                  <h2 style={{ fontSize: '1.25rem', marginTop: '6px' }}>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className="badge badge-success">
+                      {usedGemini ? '✨ Gemini AI' : '📄 Template Engine'}
+                    </span>
+                    {proposalId && (
+                      <span className="badge badge-blue">
+                        ✅ Saved #{proposalId}{lastSavedAt ? ` · ${lastSavedAt}` : ''}
+                      </span>
+                    )}
+                    <span className="badge badge-navy">{proposalStatus.toUpperCase()}</span>
+                  </div>
+                  <h2 style={{ fontSize: '1.25rem', marginTop: '8px' }}>
                     {form.title || 'Generated Proposal'}
                   </h2>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  <button className="btn btn-outline btn-sm" onClick={() => window.print()}>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setEditingGenerated((v) => !v)}
+                  >
+                    {editingGenerated ? '👁️ Preview' : '✏️ Edit Text'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={handleSaveDraft}
+                    disabled={saving || ['submitted', 'approved'].includes(proposalStatus)}
+                  >
+                    {saving ? 'Saving…' : '💾 Save Proposal'}
+                  </button>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => window.print()}>
                     🖨️ Print
                   </button>
-                  <button className="btn btn-outline btn-sm" onClick={handleExport}>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={handleExport}>
                     ⬇️ Download .txt
                   </button>
                   <button
+                    type="button"
                     className="btn btn-primary btn-sm"
                     onClick={handleSubmitProposal}
-                    disabled={submitting}
+                    disabled={submitting || proposalStatus !== 'draft'}
                   >
-                    {submitting ? 'Submitting…' : '📤 Submit Proposal'}
+                    {submitting
+                      ? 'Submitting…'
+                      : proposalStatus === 'draft'
+                        ? '📤 Submit Proposal'
+                        : `✅ ${proposalStatus.toUpperCase()}`}
                   </button>
                 </div>
               </div>
 
-              <pre
-                style={{
-                  whiteSpace: 'pre-wrap',
-                  fontFamily: 'var(--font)',
-                  fontSize: '.9rem',
-                  lineHeight: 1.7,
-                  color: 'var(--text-mid)',
-                  background: 'var(--bg-pale)',
-                  padding: '20px',
-                  borderRadius: 'var(--radius)',
-                }}
-              >
-                {generatedText}
-              </pre>
+              {editingGenerated ? (
+                <textarea
+                  className="form-control"
+                  style={{ minHeight: '420px', fontFamily: 'var(--font)', lineHeight: 1.7 }}
+                  value={generatedText}
+                  onChange={(e) => setGeneratedText(e.target.value)}
+                />
+              ) : (
+                <pre
+                  style={{
+                    whiteSpace: 'pre-wrap',
+                    fontFamily: 'var(--font)',
+                    fontSize: '.9rem',
+                    lineHeight: 1.7,
+                    color: 'var(--text-mid)',
+                    background: 'var(--bg-pale)',
+                    padding: '20px',
+                    borderRadius: 'var(--radius)',
+                  }}
+                >
+                  {generatedText}
+                </pre>
+              )}
             </div>
           )}
         </div>
@@ -912,7 +1017,19 @@ export default function ProposalBuilderPage() {
 
           {/* Previous Proposals */}
           <div className="card" style={{ marginTop: '20px', padding: '20px' }}>
-            <h4 style={{ fontSize: '.95rem', marginBottom: '12px' }}>📂 My Proposals</h4>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '12px',
+              }}
+            >
+              <h4 style={{ fontSize: '.95rem', margin: 0 }}>📂 My Proposals ({prevProposals.length})</h4>
+              <button type="button" className="btn btn-outline btn-sm" onClick={handleNewProposal}>
+                + New
+              </button>
+            </div>
             {prevProposals.length === 0 ? (
               <p className="text-muted" style={{ fontSize: '.82rem' }}>
                 No saved proposals yet.
@@ -920,18 +1037,45 @@ export default function ProposalBuilderPage() {
             ) : (
               prevProposals.map((p) => {
                 const pid = p.id || p.proposal_id;
+                const isSelected = proposalId === pid;
                 return (
                   <div
                     key={pid}
                     onClick={() => handleLoadProposal(pid)}
                     style={{
-                      padding: '10px 0',
-                      borderBottom: '1px solid var(--border)',
+                      padding: '10px',
+                      marginBottom: '6px',
+                      borderRadius: '8px',
+                      border: isSelected ? '1.5px solid var(--blue)' : '1px solid var(--border)',
+                      background: isSelected ? 'var(--bg-light)' : 'transparent',
                       cursor: 'pointer',
                     }}
                   >
-                    <div style={{ fontSize: '.85rem', fontWeight: 600, color: 'var(--navy)' }}>
-                      {p.title || p.research_title || 'Untitled'}
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                      }}
+                    >
+                      <div style={{ fontSize: '.85rem', fontWeight: 600, color: 'var(--navy)' }}>
+                        {p.title || p.research_title || 'Untitled'}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteProposal(e, pid)}
+                        title="Delete proposal"
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          cursor: 'pointer',
+                          fontSize: '.85rem',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        🗑️
+                      </button>
                     </div>
                     <div
                       style={{
@@ -939,11 +1083,11 @@ export default function ProposalBuilderPage() {
                         color: 'var(--text-muted)',
                         display: 'flex',
                         justifyContent: 'space-between',
-                        marginTop: '3px',
+                        marginTop: '4px',
                       }}
                     >
                       <span>{(p.status || p.proposal_status || 'draft').toUpperCase()}</span>
-                      {p.ai_score && <span>Score: {p.ai_score}</span>}
+                      {p.ai_score !== null && p.ai_score !== undefined && <span>Score: {p.ai_score}</span>}
                     </div>
                   </div>
                 );

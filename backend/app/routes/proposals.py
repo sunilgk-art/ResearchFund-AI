@@ -217,6 +217,10 @@ def _apply_proposal_fields(data: dict, p: Proposal) -> None:
     if 'budget_justification' in data: p.budget_justification = sanitise_string(data['budget_justification'], 2000)
     if 'notes'                in data: p.notes                = sanitise_string(data['notes'], 2000)
 
+    gen_text = data.get('generated_content') if 'generated_content' in data else data.get('generated_text')
+    if gen_text is not None:
+        p.generated_content = str(gen_text)[:100000]
+
     # Budget — accept 'budget_total' or 'estimated_budget'
     budget_val = data.get('budget_total') or data.get('estimated_budget')
     if budget_val is not None:
