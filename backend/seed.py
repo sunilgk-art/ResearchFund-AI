@@ -15,6 +15,7 @@ from app.models.user     import User
 from app.models.funding  import FundingOpportunity
 from app.models.proposal import Proposal
 from app.models.saved    import SavedFunding
+from app.models.publication import Publication
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +255,48 @@ def seed():
             print('[OK] Sample proposals and saved opportunities created.')
         else:
             print('[INFO] Proposals already seeded - skipping.')
+
+        # ── Primary demo professor account (Santosh K C) ──────────────────
+        primary_email = 'santoshkc@bietdvg.edu'
+        primary_user = User.query.filter_by(email=primary_email).first()
+        if not primary_user:
+            primary_user = User(
+                full_name       = 'Dr. Santosh K C',
+                email           = primary_email,
+                role            = 'professor',
+                phone           = '+919886134300',
+                institution     = 'Bapuji Institute of Engineering & Technology',
+                department      = 'Computer Science & Engineering',
+                research_domain = 'Artificial Intelligence',
+                interests       = 'Machine Learning, Deep Learning, NLP, Computer Vision',
+                bio             = 'Specializing in AI and machine learning, with 17 years of teaching experience and 10+ years of research experience in Medical Image Processing.',
+                orcid           = '0000-0002-1825-0097',
+                website         = 'https://kcsantoshbiet.wordpress.com',
+            )
+            primary_user.set_password('Santu@18')
+            db.session.add(primary_user)
+            db.session.commit()
+
+            sample_pubs = [
+                ('Smart hydroponic farming system using IoT-integrated deep learning for real-time nutrient monitoring and climate control', 2026, 'IoT, Deep Learning, Smart Farming'),
+                ('Plant leaf disease detection using hybrid feature extraction techniques', 2024, 'Image Processing, Feature Extraction, Agriculture'),
+                ('Machine Learning Techniques for Gender Recognition and Age Prediction Using Digital Images of Human Dentition', 2024, 'Machine Learning, Medical Imaging, Dentition'),
+                ('Performance Evaluation of LIBSVM and MSVM in Human Age Estimation and Gender Identification from Digital Images of Femur bone', 2022, 'SVM, Medical Imaging, Classification'),
+                ('Novel approach to determine age and gender from wrist x-ray images', 2021, 'Medical Imaging, X-Ray, Age Estimation'),
+                ('Implementation of K-Means Clustering Approach for the Edge Detection and Disease Identification of Cotton Leave', 2018, 'K-Means Clustering, Edge Detection, Agriculture'),
+            ]
+            for title, yr, tags in sample_pubs:
+                db.session.add(Publication(
+                    user_id=primary_user.user_id,
+                    title=title,
+                    authors='Santhosh K C',
+                    venue='Journal',
+                    publication_year=yr,
+                    publication_type='Journal Article',
+                    tags=tags,
+                ))
+            db.session.commit()
+            print('[OK] Primary demo professor account and publications seeded.')
 
         print('\n[DONE] Database seeded successfully!')
         print(f'  Demo login: email={demo_email}  password=Demo@1234')

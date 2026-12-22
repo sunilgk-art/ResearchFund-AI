@@ -23,6 +23,8 @@ def build_database_url() -> str:
     # 1 — explicit override
     explicit = os.getenv('DATABASE_URL', '').strip()
     if explicit:
+        if explicit.startswith('postgres://'):
+            explicit = explicit.replace('postgres://', 'postgresql://', 1)
         return explicit
 
     host     = os.getenv('DB_HOST',     '').strip()
@@ -35,6 +37,7 @@ def build_database_url() -> str:
     if not host and not password:
         import warnings
         db_path = os.path.join(os.path.dirname(__file__), 'instance', 'rfp.db')
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
         warnings.warn(
             f'No MySQL credentials found. Using SQLite fallback: {db_path}\n'
             'To use MySQL, set DB_HOST, DB_USER, DB_PASSWORD, DB_NAME in your .env file.',
