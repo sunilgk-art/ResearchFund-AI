@@ -1,4 +1,8 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const rawApiBase = (import.meta.env.VITE_API_BASE_URL || '/api').trim().replace(/\/+$/, '');
+const API_BASE =
+  rawApiBase.startsWith('http') && !rawApiBase.endsWith('/api')
+    ? `${rawApiBase}/api`
+    : rawApiBase;
 
 const USER_KEY = 'rfp_user';
 
