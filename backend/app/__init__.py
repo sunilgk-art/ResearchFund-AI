@@ -43,7 +43,7 @@ def create_app(config_overrides: dict = None) -> Flask:
     CORS(app,
          resources={r'/api/*': {'origins': allowed_origins}},
          supports_credentials=True,
-         allow_headers=['Content-Type', 'Authorization', 'X-Gemini-Api-Key'],
+         allow_headers=['Content-Type', 'Authorization', 'X-Gemini-Api-Key', 'X-Gemini-Model'],
          methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
 
     # ── Database ──────────────────────────────────────────────

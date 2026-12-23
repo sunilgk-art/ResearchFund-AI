@@ -51,60 +51,93 @@ def _resolve_api_key(api_key_override: str | None = None) -> str:
     return key
 
 
+def _fetch_models_from_api(api_key: str) -> list[str]:
+    """Query Gemini ListModels directly and return ranked generateContent model names."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key, safe='')}"
+    req = urllib.request.Request(url, method='GET')
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        data = json.loads(resp.read().decode('utf-8'))
+    available = []
+    skip_terms = ('embedding', 'aqa', 'imagen', 'veo', 'tts', 'audio', 'robotics', 'computer-use', 'image')
+    for m in data.get('models') or []:
+        methods = m.get('supportedGenerationMethods') or []
+        if 'generateContent' not in methods:
+            continue
+        short = (m.get('name') or '').split('/')[-1]
+        low = short.lower()
+        if not short or any(t in low for t in skip_terms):
+            continue
+        if 'gemini' in low or 'gemma' in low:
+            available.append(short)
+
+    def _rank(name: str) -> tuple[int, str]:
+        low = name.lower()
+        if low == 'gemini-2.5-flash': return (0, low)
+        if low == 'gemini-2.5-flash-lite': return (1, low)
+        if low == 'gemini-flash-latest': return (2, low)
+        if low == 'gemini-2.0-flash': return (3, low)
+        if low == 'gemini-2.0-flash-lite': return (4, low)
+        if '2.5-flash' in low: return (5, low)
+        if '2.0-flash' in low: return (6, low)
+        if 'flash' in low: return (7, low)
+        if 'gemini-2.5-pro' in low: return (8, low)
+        if 'gemini' in low: return (9, low)
+        return (10, low)
+
+    available.sort(key=_rank)
+    return available[:10]
+
+
 def _discover_models(api_key: str) -> list[str]:
-    """Query Gemini ListModels for models supporting generateContent on this API key."""
+    """Cached wrapper around Gemini ListModels for a given API key."""
     if not api_key:
         return []
     cache_key = api_key[:16]
     if cache_key in _DISCOVERED_MODELS_CACHE:
         return _DISCOVERED_MODELS_CACHE[cache_key]
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key, safe='')}"
     try:
-        req = urllib.request.Request(url, method='GET')
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
-        available = []
-        skip_terms = ('embedding', 'aqa', 'imagen', 'veo', 'tts', 'audio', 'robotics', 'computer-use', 'image')
-        for m in data.get('models') or []:
-            methods = m.get('supportedGenerationMethods') or []
-            if 'generateContent' not in methods:
-                continue
-            short = (m.get('name') or '').split('/')[-1]
-            low = short.lower()
-            if not short or any(t in low for t in skip_terms):
-                continue
-            if 'gemini' in low or 'gemma' in low:
-                available.append(short)
-
-        # Rank preferred flash/pro text models first
-        def _rank(name: str) -> tuple[int, str]:
-            low = name.lower()
-            if low == 'gemini-2.5-flash': return (0, low)
-            if low == 'gemini-2.5-flash-lite': return (1, low)
-            if low == 'gemini-flash-latest': return (2, low)
-            if low == 'gemini-2.0-flash': return (3, low)
-            if low == 'gemini-2.0-flash-lite': return (4, low)
-            if '2.5-flash' in low: return (5, low)
-            if '2.0-flash' in low: return (6, low)
-            if 'flash' in low: return (7, low)
-            if 'gemini-2.5-pro' in low: return (8, low)
-            if 'gemini' in low: return (9, low)
-            return (10, low)
-
-        available.sort(key=_rank)
+        available = _fetch_models_from_api(api_key)
         if available:
-            _DISCOVERED_MODELS_CACHE[cache_key] = available[:8]
-            return _DISCOVERED_MODELS_CACHE[cache_key]
+            _DISCOVERED_MODELS_CACHE[cache_key] = available
+            return available
     except Exception as exc:
         logger.warning(f'Gemini ListModels failed: {exc}')
     return []
 
 
-def _candidate_models(api_key: str | None = None) -> list[str]:
+def verify_gemini_key(api_key_override: str | None = None) -> tuple[bool, list[str], str | None]:
+    """Validate an API key live against Gemini ListModels. Returns (valid, models, error)."""
+    api_key = _resolve_api_key(api_key_override)
+    if not api_key:
+        return False, [], 'No Gemini API key configured.'
+    try:
+        models = _fetch_models_from_api(api_key)
+        if models:
+            _DISCOVERED_MODELS_CACHE[api_key[:16]] = models
+            return True, models, None
+        return False, [], 'API key responded, but no generateContent Gemini models were returned.'
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode('utf-8', errors='ignore')
+        try:
+            err_json = json.loads(err_body)
+            msg = (err_json.get('error') or {}).get('message') or err_body
+        except Exception:
+            msg = err_body or str(exc)
+        return False, [], f'HTTP {exc.code}: {msg}'
+    except Exception as exc:
+        return False, [], str(exc)
+
+
+def _candidate_models(api_key: str | None = None, model_override: str | None = None) -> list[str]:
+    override = (model_override or '').strip()
     env_model = os.getenv('GEMINI_MODEL', '').strip()
     discovered = _discover_models(api_key) if api_key else []
-    ordered = ([env_model] if env_model else []) + discovered + DEFAULT_GEMINI_MODELS
+    ordered = (
+        ([override] if override else [])
+        + ([env_model] if env_model else [])
+        + discovered
+        + DEFAULT_GEMINI_MODELS
+    )
     seen = []
     for m in ordered:
         if m and m not in seen:
@@ -139,6 +172,7 @@ def _gemini_rest_generate(
     system_instruction: str | None = None,
     temperature: float = 0.6,
     max_tokens: int = 1500,
+    model_override: str | None = None,
 ) -> tuple[str, str]:
     """Call Gemini v1beta REST generateContent directly. Returns (text, model_name)."""
     payload: dict = {
@@ -156,7 +190,7 @@ def _gemini_rest_generate(
     body = json.dumps(payload).encode('utf-8')
     errors: list[str] = []
 
-    for model_name in _candidate_models(api_key):
+    for model_name in _candidate_models(api_key, model_override=model_override):
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{urllib.parse.quote(model_name, safe='.-_')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
@@ -203,6 +237,7 @@ def _call_gemini(
     temperature: float = 0.7,
     max_tokens: int = 2048,
     api_key_override: str | None = None,
+    model_override: str | None = None,
 ) -> tuple[str, str]:
     """Call Gemini with automatic model fallback. Returns (text, model_name)."""
     api_key = _resolve_api_key(api_key_override)
@@ -215,6 +250,7 @@ def _call_gemini(
         api_key=api_key,
         temperature=temperature,
         max_tokens=max_tokens,
+        model_override=model_override,
     )
 
 
@@ -227,10 +263,15 @@ Be specific, professional, and academically rigorous.
 Follow the exact section structure requested."""
 
 
-def generate_proposal_text(proposal: 'Proposal', api_key_override: str | None = None) -> str:
+def generate_proposal_meta(
+    proposal: 'Proposal',
+    api_key_override: str | None = None,
+    model_override: str | None = None,
+) -> tuple[str, bool, str | None]:
     """
     Generate a full research proposal using Gemini.
     Falls back to the structured template generator if Gemini is unavailable.
+    Returns (text, used_gemini, model_name).
     """
     title   = proposal.title or 'Research Proposal'
     domain  = proposal.domain or 'Interdisciplinary Research'
@@ -275,13 +316,30 @@ Write 150-250 words per section. Use formal academic language suitable for a fun
 Make the proposal specific to the domain and compelling to reviewers."""
 
         try:
-            text, _ = _call_gemini(prompt, temperature=0.65, max_tokens=3000, api_key_override=api_key_override)
-            return text
+            text, model_used = _call_gemini(
+                prompt,
+                temperature=0.65,
+                max_tokens=3000,
+                api_key_override=api_key_override,
+                model_override=model_override,
+            )
+            return text, True, model_used
         except RuntimeError as exc:
             logger.warning(f'Gemini proposal generation failed, using template: {exc}')
 
     # ── Fallback: structured template ─────────────────────────
-    return _template_proposal(title, domain, pi, inst, problem, objectives, methodology, outcomes, proposal)
+    return _template_proposal(title, domain, pi, inst, problem, objectives, methodology, outcomes, proposal), False, None
+
+
+def generate_proposal_text(
+    proposal: 'Proposal',
+    api_key_override: str | None = None,
+    model_override: str | None = None,
+) -> str:
+    text, _, _ = generate_proposal_meta(
+        proposal, api_key_override=api_key_override, model_override=model_override
+    )
+    return text
 
 
 def _template_proposal(title, domain, pi, inst, problem, objectives, methodology, outcomes, proposal) -> str:
@@ -542,7 +600,11 @@ def compute_funding_recommendations(
 
 # ─── 3. Proposal Analyzer ─────────────────────────────────────
 
-def analyze_proposal(proposal: 'Proposal', api_key_override: str | None = None) -> dict:
+def analyze_proposal(
+    proposal: 'Proposal',
+    api_key_override: str | None = None,
+    model_override: str | None = None,
+) -> dict:
     """
     Analyze a proposal and return:
       - completeness_score (0–100)
@@ -614,6 +676,8 @@ def analyze_proposal(proposal: 'Proposal', api_key_override: str | None = None) 
     eligibility_reminders.append('Check institutional overhead rates match funder caps (usually ≤26%).')
 
     # ── Gemini grammar / clarity hints ───────────────────────
+    used_gemini = False
+    model_used = None
     if _resolve_api_key(api_key_override) and proposal.problem_statement and len(proposal.problem_statement) > 50:
         try:
             analysis_prompt = f"""You are an expert academic writing reviewer. Analyze this research proposal excerpt and provide:
@@ -631,11 +695,12 @@ Respond in this exact JSON format (no markdown, just JSON):
   "grammar_hints": ["hint 1", "hint 2", "hint 3"],
   "tone_suggestions": ["suggestion 1", "suggestion 2"]
 }}"""
-            raw, _ = _call_gemini(
+            raw, model_used = _call_gemini(
                 analysis_prompt,
                 temperature=0.3,
                 max_tokens=512,
                 api_key_override=api_key_override,
+                model_override=model_override,
             )
             # Parse JSON from response
             json_match = re.search(r'\{.*\}', raw, re.DOTALL)
@@ -645,6 +710,7 @@ Respond in this exact JSON format (no markdown, just JSON):
                 grammar_hints = parsed.get('grammar_hints', [])
                 tone_sugg     = parsed.get('tone_suggestions', [])
                 suggestions   = tone_sugg + [s for s in suggestions if s not in tone_sugg]
+                used_gemini   = True
         except Exception as exc:
             logger.warning(f'Gemini analysis failed: {exc}')
 
@@ -661,6 +727,8 @@ Respond in this exact JSON format (no markdown, just JSON):
         'suggestions':        suggestions,
         'grammar_hints':      grammar_hints,
         'eligibility_reminders': eligibility_reminders,
+        'used_gemini':        used_gemini,
+        'model':              model_used,
     }
 
 
@@ -887,6 +955,7 @@ def chat_with_assistant_meta(
     history: list[dict] | None = None,
     context: dict | None = None,
     api_key_override: str | None = None,
+    model_override: str | None = None,
 ) -> tuple[str, bool, str | None]:
     """
     Multi-turn AI chat assistant using Gemini REST API (with strict alternation,
@@ -915,6 +984,7 @@ def chat_with_assistant_meta(
                 system_instruction=system_instruction,
                 temperature=0.6,
                 max_tokens=1500,
+                model_override=model_override,
             )
             return text, True, model_name
         except Exception as exc:

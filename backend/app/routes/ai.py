@@ -51,9 +51,10 @@ def _check_rate_limit(user_id: int) -> bool:
 # ─────────────────────────────────────────────────────────────
 @ai_bp.route('/status', methods=['GET'])
 def ai_status():
-    """Return AI availability status (no auth required)."""
+    """Return AI availability status and candidate Gemini models (no auth required)."""
     from app.services.ai_service import gemini_available, _candidate_models, _resolve_api_key
     api_key_override = (request.headers.get('X-Gemini-Api-Key') or '').strip() or None
+    model_override = (request.headers.get('X-Gemini-Model') or '').strip() or None
     effective_key = _resolve_api_key(api_key_override)
     gemini_ok = bool(effective_key) or gemini_available()
     nlp_ok    = True
@@ -63,10 +64,12 @@ def ai_status():
     except ImportError:
         nlp_ok = False
 
+    models = _candidate_models(effective_key or None, model_override=model_override)
     return ok({
         'gemini_available': gemini_ok,
         'nlp_available':    nlp_ok,
-        'model':            _candidate_models(effective_key or None)[0] if gemini_ok else None,
+        'model':            models[0] if gemini_ok and models else None,
+        'available_models': models,
         'features': {
             'proposal_generation':    gemini_ok,
             'funding_recommendation': nlp_ok,
@@ -78,13 +81,33 @@ def ai_status():
 
 
 # ─────────────────────────────────────────────────────────────
+# POST /api/ai/verify-key  (no auth)
+# ─────────────────────────────────────────────────────────────
+@ai_bp.route('/verify-key', methods=['POST'])
+def verify_key():
+    """Validate a Gemini API key via ListModels and return supported models."""
+    from app.services.ai_service import verify_gemini_key
+    data = request.get_json(silent=True) or {}
+    api_key_override = (
+        request.headers.get('X-Gemini-Api-Key') or data.get('api_key') or ''
+    ).strip() or None
+    valid, models, err_msg = verify_gemini_key(api_key_override)
+    return ok({
+        'valid': valid,
+        'models': models,
+        'active_model': models[0] if models else None,
+        'error': err_msg,
+    })
+
+
+# ─────────────────────────────────────────────────────────────
 # POST /api/ai/generate-proposal
 # ─────────────────────────────────────────────────────────────
 @ai_bp.route('/generate-proposal', methods=['POST'])
 @login_required
 def generate_proposal():
     """Generate a full research proposal using Gemini or template fallback."""
-    from app.services.ai_service import generate_proposal_text, compute_ai_score
+    from app.services.ai_service import generate_proposal_meta, compute_ai_score
     current_user = request.current_user
 
     if not _check_rate_limit(current_user.user_id):
@@ -121,8 +144,13 @@ def generate_proposal():
         return error('Research title is required.', 400)
 
     api_key_override = (request.headers.get('X-Gemini-Api-Key') or data.get('api_key') or '').strip() or None
+    model_override = (request.headers.get('X-Gemini-Model') or data.get('model') or '').strip() or None
     try:
-        generated_text = generate_proposal_text(proposal, api_key_override=api_key_override)
+        generated_text, used_gemini, model_used = generate_proposal_meta(
+            proposal,
+            api_key_override=api_key_override,
+            model_override=model_override,
+        )
         ai_score       = compute_ai_score(proposal)
     except RuntimeError as exc:
         return error(str(exc), 503)
@@ -140,7 +168,8 @@ def generate_proposal():
         'generated_text': generated_text,
         'ai_score':       ai_score,
         'proposal_id':    proposal.proposal_id if proposal_id else None,
-        'used_gemini':    bool(api_key_override or os.getenv('GEMINI_API_KEY', '').strip()),
+        'used_gemini':    used_gemini,
+        'model':          model_used,
     })
 
 
@@ -230,8 +259,13 @@ def analyze_proposal_endpoint():
         )
 
     api_key_override = (request.headers.get('X-Gemini-Api-Key') or data.get('api_key') or '').strip() or None
+    model_override = (request.headers.get('X-Gemini-Model') or data.get('model') or '').strip() or None
     try:
-        analysis = analyze_proposal(proposal, api_key_override=api_key_override)
+        analysis = analyze_proposal(
+            proposal,
+            api_key_override=api_key_override,
+            model_override=model_override,
+        )
     except Exception:
         logger.exception('Proposal analysis error')
         return error('Analysis failed. Please try again.', 500)
@@ -290,6 +324,7 @@ def chat():
     history = data.get('history') or []
     context = data.get('context') if isinstance(data.get('context'), dict) else None
     api_key_override = (request.headers.get('X-Gemini-Api-Key') or data.get('api_key') or '').strip() or None
+    model_override = (request.headers.get('X-Gemini-Model') or data.get('model') or '').strip() or None
 
     if not message:
         return error('Message cannot be empty.', 400)
@@ -313,6 +348,7 @@ def chat():
             clean_history or None,
             context=context,
             api_key_override=api_key_override,
+            model_override=model_override,
         )
     except Exception:
         logger.exception('Chat error')

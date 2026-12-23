@@ -19,7 +19,7 @@ from app.utils.validators  import (required_fields, sanitise_string,
                                    sanitise_float, sanitise_int,
                                    validate_date, VALID_STATUSES)
 from app.utils.responses   import ok, created, no_content, error, paginated
-from app.services.ai_service import generate_proposal_text, compute_ai_score
+from app.services.ai_service import generate_proposal_meta, generate_proposal_text, compute_ai_score
 
 proposals_bp = Blueprint('proposals', __name__)
 
@@ -148,7 +148,11 @@ def export_proposal_text(pid: int):
 
     if not proposal.generated_content:
         # Generate on-the-fly if not yet generated
-        proposal.generated_content = generate_proposal_text(proposal)
+        api_key_override = (request.headers.get('X-Gemini-Api-Key') or '').strip() or None
+        model_override = (request.headers.get('X-Gemini-Model') or '').strip() or None
+        proposal.generated_content = generate_proposal_text(
+            proposal, api_key_override=api_key_override, model_override=model_override
+        )
         proposal.ai_score          = compute_ai_score(proposal)
         db.session.commit()
 
@@ -173,11 +177,23 @@ def generate_proposal(pid: int):
     if isinstance(proposal, tuple):
         return proposal
 
-    text = generate_proposal_text(proposal)
+    api_key_override = (request.headers.get('X-Gemini-Api-Key') or '').strip() or None
+    model_override = (request.headers.get('X-Gemini-Model') or '').strip() or None
+    text, used_gemini, model_used = generate_proposal_meta(
+        proposal, api_key_override=api_key_override, model_override=model_override
+    )
     proposal.generated_content = text
     proposal.ai_score           = compute_ai_score(proposal)
     db.session.commit()
-    return ok({'generated_text': text, 'ai_score': proposal.ai_score}, 'Proposal generated.')
+    return ok(
+        {
+            'generated_text': text,
+            'ai_score': proposal.ai_score,
+            'used_gemini': used_gemini,
+            'model': model_used,
+        },
+        'Proposal generated.',
+    )
 
 
 # ── Helpers ───────────────────────────────────────────────────

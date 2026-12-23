@@ -58,6 +58,7 @@ export default function ProposalBuilderPage() {
 
   const [generatedText, setGeneratedText] = useState('');
   const [usedGemini, setUsedGemini] = useState(false);
+  const [generatedModel, setGeneratedModel] = useState(null);
   const [serverAiScore, setServerAiScore] = useState(null);
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -255,13 +256,14 @@ export default function ProposalBuilderPage() {
       setGeneratedText(res.generated_text || '');
       setServerAiScore(res.ai_score ?? null);
       setUsedGemini(Boolean(res.used_gemini));
+      setGeneratedModel(res.model || null);
       setEditingGenerated(false);
       setLastSavedAt(new Date().toLocaleTimeString());
       await loadPrevious();
       setTimeout(() => previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
       toast.success(
         res.used_gemini
-          ? '✨ Proposal generated & saved with Gemini AI!'
+          ? `✨ Proposal generated & saved with ${res.model || 'Gemini AI'}!`
           : '📄 Proposal generated & saved to My Proposals!'
       );
     } catch (err) {
@@ -751,7 +753,7 @@ export default function ProposalBuilderPage() {
                 <div>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                     <span className="badge badge-success">
-                      {usedGemini ? '✨ Gemini AI' : '📄 Template Engine'}
+                      {usedGemini ? `✨ ${generatedModel || 'Gemini AI'}` : '📄 Template Engine'}
                     </span>
                     {proposalId && (
                       <span className="badge badge-blue">

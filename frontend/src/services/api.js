@@ -20,6 +20,7 @@ export function setStoredUser(user) {
 }
 
 const GEMINI_KEY_STORAGE = 'rfp_gemini_key';
+const GEMINI_MODEL_STORAGE = 'rfp_gemini_model';
 
 export function getStoredGeminiKey() {
   try {
@@ -35,6 +36,20 @@ export function setStoredGeminiKey(key) {
   else localStorage.removeItem(GEMINI_KEY_STORAGE);
 }
 
+export function getStoredGeminiModel() {
+  try {
+    return localStorage.getItem(GEMINI_MODEL_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredGeminiModel(model) {
+  const cleaned = (model || '').trim();
+  if (cleaned) localStorage.setItem(GEMINI_MODEL_STORAGE, cleaned);
+  else localStorage.removeItem(GEMINI_MODEL_STORAGE);
+}
+
 async function request(method, path, body = null) {
   const headers = { 'Content-Type': 'application/json' };
   const user = getStoredUser();
@@ -42,8 +57,10 @@ async function request(method, path, body = null) {
     headers.Authorization = `Bearer ${user.token}`;
   }
   const geminiKey = getStoredGeminiKey();
-  if (geminiKey && path.startsWith('/ai/')) {
-    headers['X-Gemini-Api-Key'] = geminiKey;
+  const geminiModel = getStoredGeminiModel();
+  if (path.startsWith('/ai/') || path.startsWith('/proposals/')) {
+    if (geminiKey) headers['X-Gemini-Api-Key'] = geminiKey;
+    if (geminiModel) headers['X-Gemini-Model'] = geminiModel;
   }
 
   const opts = { method, headers, credentials: 'include' };
@@ -241,6 +258,10 @@ export const ProfileAPI = {
 export const AIApi = {
   async status() {
     const res = await request('GET', '/ai/status');
+    return res.data;
+  },
+  async verifyKey(apiKey = '') {
+    const res = await request('POST', '/ai/verify-key', { api_key: apiKey });
     return res.data;
   },
   async generateProposal(payload) {

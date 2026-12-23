@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { AIApi, getStoredGeminiKey, setStoredGeminiKey } from '../services/api';
+import {
+  AIApi,
+  getStoredGeminiKey,
+  setStoredGeminiKey,
+  getStoredGeminiModel,
+  setStoredGeminiModel,
+} from '../services/api';
 
 const DEFAULT_WELCOME = {
   role: 'bot',
@@ -47,8 +53,11 @@ export function GeminiChatPanel({
   const [chatLoading, setChatLoading] = useState(false);
   const [geminiLive, setGeminiLive] = useState(false);
   const [activeModel, setActiveModel] = useState(null);
+  const [availableModels, setAvailableModels] = useState([]);
   const [showKeyBox, setShowKeyBox] = useState(false);
   const [geminiKey, setGeminiKey] = useState(() => getStoredGeminiKey());
+  const [selectedModel, setSelectedModel] = useState(() => getStoredGeminiModel());
+  const [verifyingKey, setVerifyingKey] = useState(false);
 
   const refreshAiStatus = () => {
     AIApi.status()
@@ -56,6 +65,9 @@ export function GeminiChatPanel({
         const live = Boolean(s?.gemini_available);
         setGeminiLive(live);
         setActiveModel(s?.model || null);
+        if (Array.isArray(s?.available_models)) {
+          setAvailableModels(s.available_models);
+        }
         if (onStatusChange) onStatusChange(live, s?.model || null);
       })
       .catch(() => {});
@@ -65,6 +77,7 @@ export function GeminiChatPanel({
     refreshAiStatus();
     const syncKey = () => {
       setGeminiKey(getStoredGeminiKey());
+      setSelectedModel(getStoredGeminiModel());
       refreshAiStatus();
     };
     window.addEventListener('rfp:gemini-key-updated', syncKey);
@@ -77,12 +90,39 @@ export function GeminiChatPanel({
     }
   }, [chatMessages, chatLoading]);
 
-  const handleSaveKey = () => {
-    setStoredGeminiKey(geminiKey);
-    window.dispatchEvent(new Event('rfp:gemini-key-updated'));
-    refreshAiStatus();
-    setShowKeyBox(false);
-    toast.success(geminiKey.trim() ? 'Gemini API key saved!' : 'Gemini API key cleared.');
+  const handleSaveKey = async () => {
+    const trimmedKey = geminiKey.trim();
+    setStoredGeminiKey(trimmedKey);
+    setStoredGeminiModel(selectedModel);
+
+    if (!trimmedKey) {
+      window.dispatchEvent(new Event('rfp:gemini-key-updated'));
+      refreshAiStatus();
+      setShowKeyBox(false);
+      toast.info('Custom Gemini API key cleared.');
+      return;
+    }
+
+    setVerifyingKey(true);
+    try {
+      const check = await AIApi.verifyKey(trimmedKey);
+      if (check?.valid) {
+        if (Array.isArray(check.models)) setAvailableModels(check.models);
+        const chosen = selectedModel || check.active_model;
+        setActiveModel(chosen || null);
+        setGeminiLive(true);
+        window.dispatchEvent(new Event('rfp:gemini-key-updated'));
+        setShowKeyBox(false);
+        toast.success(`Gemini connected! Model: ${chosen || 'Auto'}`);
+      } else {
+        toast.error(check?.error || 'Could not verify Gemini API key.');
+        refreshAiStatus();
+      }
+    } catch (err) {
+      toast.error(err.message || 'Key verification failed.');
+    } finally {
+      setVerifyingKey(false);
+    }
   };
 
   const handleClearChat = () => {
@@ -148,16 +188,16 @@ export function GeminiChatPanel({
                 : 'Using Local AI fallback — click Key to connect Gemini API'
             }
           >
-            {geminiLive ? '✨ Gemini Live' : '⚡ Local AI'}
+            {geminiLive ? `✨ ${activeModel || 'Gemini Live'}` : '⚡ Local AI'}
           </span>
           <button
             type="button"
             className="btn btn-outline btn-sm"
             style={{ padding: '3px 8px', fontSize: '.74rem' }}
             onClick={() => setShowKeyBox((v) => !v)}
-            title="Configure Gemini API key"
+            title="Configure Gemini API key & model"
           >
-            🔑 Key
+            🔑 Key / Model
           </button>
           {chatHistory.length > 0 && (
             <button
@@ -200,13 +240,13 @@ export function GeminiChatPanel({
           }}
         >
           <div style={{ marginBottom: '6px', color: 'var(--text-mid)' }}>
-            Paste your Gemini API key (
+            Gemini API Key (
             <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer">
               Get free key ↗
             </a>
             ):
           </div>
-          <div style={{ display: 'flex', gap: '6px' }}>
+          <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
             <input
               type="password"
               className="form-control"
@@ -215,9 +255,38 @@ export function GeminiChatPanel({
               value={geminiKey}
               onChange={(e) => setGeminiKey(e.target.value)}
             />
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveKey}>
-              Save
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleSaveKey}
+              disabled={verifyingKey}
+            >
+              {verifyingKey ? 'Verifying…' : 'Save'}
             </button>
+          </div>
+          <div>
+            <label style={{ display: 'block', marginBottom: '4px', color: 'var(--text-mid)' }}>
+              Gemini Model:
+            </label>
+            <select
+              className="form-control form-select"
+              style={{ fontSize: '.78rem', padding: '5px 10px' }}
+              value={selectedModel}
+              onChange={(e) => {
+                const m = e.target.value;
+                setSelectedModel(m);
+                setStoredGeminiModel(m);
+                window.dispatchEvent(new Event('rfp:gemini-key-updated'));
+                refreshAiStatus();
+              }}
+            >
+              <option value="">Auto (Best Supported via ListModels)</option>
+              {availableModels.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       )}
