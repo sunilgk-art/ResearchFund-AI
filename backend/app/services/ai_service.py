@@ -173,9 +173,10 @@ def _gemini_rest_generate(
     temperature: float = 0.6,
     max_tokens: int = 1500,
     model_override: str | None = None,
+    disable_thinking: bool = False,
 ) -> tuple[str, str]:
     """Call Gemini v1beta REST generateContent directly. Returns (text, model_name)."""
-    payload: dict = {
+    base_payload: dict = {
         'contents': contents,
         'generationConfig': {
             'temperature': temperature,
@@ -183,14 +184,24 @@ def _gemini_rest_generate(
         },
     }
     if system_instruction:
-        payload['systemInstruction'] = {
+        base_payload['systemInstruction'] = {
             'parts': [{'text': system_instruction}],
         }
 
-    body = json.dumps(payload).encode('utf-8')
     errors: list[str] = []
+    candidates_list = _candidate_models(api_key, model_override=model_override)[:4]
 
-    for model_name in _candidate_models(api_key, model_override=model_override):
+    for model_name in candidates_list:
+        payload = {
+            'contents': base_payload['contents'],
+            'generationConfig': dict(base_payload['generationConfig']),
+        }
+        if 'systemInstruction' in base_payload:
+            payload['systemInstruction'] = base_payload['systemInstruction']
+        if disable_thinking and '2.5-flash' in model_name.lower():
+            payload['generationConfig']['thinkingConfig'] = {'thinkingBudget': 0}
+
+        body = json.dumps(payload).encode('utf-8')
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{urllib.parse.quote(model_name, safe='.-_')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
@@ -202,12 +213,15 @@ def _gemini_rest_generate(
             method='POST',
         )
         try:
-            with urllib.request.urlopen(req, timeout=25) as resp:
+            with urllib.request.urlopen(req, timeout=18) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
             candidates = data.get('candidates') or []
             if candidates:
                 parts = (candidates[0].get('content') or {}).get('parts') or []
-                text = ''.join(p.get('text', '') for p in parts).strip()
+                answer_parts = [p.get('text', '') for p in parts if not p.get('thought')]
+                text = ''.join(answer_parts).strip()
+                if not text:
+                    text = ''.join(p.get('text', '') for p in parts).strip()
                 if text:
                     return text, model_name
             errors.append(f'{model_name}: empty response')
@@ -221,7 +235,6 @@ def _gemini_rest_generate(
             err_str = f'{model_name} HTTP {exc.code}: {msg}'
             errors.append(err_str)
             logger.warning(f'Gemini REST error: {err_str}')
-            # Invalid API key (400/403) won't succeed on other models
             if exc.code in (400, 401, 403) and ('API key' in msg or 'API_KEY' in msg):
                 raise RuntimeError(msg)
         except Exception as exc:
@@ -859,12 +872,12 @@ def classify_research_domain(text: str) -> dict:
 
 # ─── 5. AI Chat Assistant ─────────────────────────────────────
 
-CHAT_SYSTEM = """You are ResearchFund AI Assistant — an expert academic research and grant-writing assistant.
-Always answer the user's EXACT question directly, concisely, and accurately.
-- Never repeat generic welcome menus or give unrelated canned replies.
-- When Proposal Builder Context is provided (title, domain, etc.), tailor your answer directly to that topic (for example, write a real Problem Statement, Objectives, Methodology, or Budget for that title).
-- When relevant funding grants from the database are provided below, reference those accurate grants instead of inventing fake grants.
-- Use clear formatting with short paragraphs or bullet points."""
+CHAT_SYSTEM = """You are ResearchFund AI Assistant — an accurate, helpful academic research and grant-writing assistant.
+Rules for every response:
+1. Answer the user's EXACT question directly and accurately first. Never give generic menus or off-topic replies.
+2. Treat Proposal Builder Context as background reference ONLY: if the user asks about a different research topic, domain, technical concept, or general question, answer what they asked rather than forcing their profile/proposal domain onto it. Only tailor to Proposal Builder Context when they ask about their current proposal or ask to draft/improve sections without specifying another topic.
+3. When Database Funding Opportunities are listed below, cite ONLY the grants that genuinely match the user's query (with exact organization, amount, and deadline); never invent fake grants, and if none in the database match, say so clearly while still answering helpfully.
+4. Keep formatting concise with clear headings or bullet points."""
 
 
 def _build_strict_contents(history: list[dict] | None, user_message: str) -> list[dict]:
@@ -902,7 +915,7 @@ def _build_strict_contents(history: list[dict] | None, user_message: str) -> lis
     return contents
 
 
-def _relevant_grants_context(query: str) -> str:
+def _relevant_grants_context(query: str, domain_hint: str = '') -> str:
     """Fetch top relevant open grants from DB to ground Gemini responses."""
     try:
         from app.models.funding import FundingOpportunity
@@ -912,15 +925,34 @@ def _relevant_grants_context(query: str) -> str:
         if not opps:
             return ''
         opp_dicts = [o.to_dict() for o in opps]
-        matches = compute_funding_recommendations(query, opp_dicts, top_n=5)
+        q_low = query.lower()
+        matched_domains = [
+            d for d in DOMAIN_KEYWORDS
+            if d.lower() in q_low or (d == 'Artificial Intelligence' and re.search(r'\bai\b', q_low))
+        ]
+        matches = compute_funding_recommendations(query, opp_dicts, top_n=6)
+        if not matches and domain_hint:
+            matches = compute_funding_recommendations(domain_hint, opp_dicts, top_n=5)
+        if matched_domains:
+            dom_opps = [o for o in opp_dicts if (o.get('domain') or o.get('research_domain')) in matched_domains]
+            seen_ids = {m.get('id') or m.get('funding_id') for m in matches}
+            for o in dom_opps:
+                oid = o.get('id') or o.get('funding_id')
+                if oid not in seen_ids:
+                    matches.insert(0, o)
+                    seen_ids.add(oid)
+            matches = matches[:6]
         if not matches:
             matches = opp_dicts[:5]
         lines = []
         for m in matches:
             sym = '₹' if m.get('currency') == 'INR' else '$'
             amt = int(m.get('amount') or 0)
+            desc = (m.get('description') or '')[:120].strip()
+            elig = m.get('eligibility') or 'Check announcement'
             lines.append(
-                f"- {m['title']} | {m.get('organization')} | Domain: {m.get('domain')} | {sym}{amt:,} | Deadline: {m.get('deadline') or 'Open'}"
+                f"- {m['title']} | {m.get('organization')} | Domain: {m.get('domain')} | {sym}{amt:,} | "
+                f"Deadline: {m.get('deadline') or 'Open'} | Eligibility: {elig} | {desc}"
             )
         return "\n".join(lines)
     except Exception:
@@ -967,13 +999,16 @@ def chat_with_assistant_meta(
     if api_key:
         system_parts = [CHAT_SYSTEM]
         if ctx_block:
-            system_parts.append(f"Proposal Builder Context:\n{ctx_block}")
-        if any(w in user_message.lower() for w in ['fund', 'grant', 'opportun', 'suggest', 'recommend', 'deadline', 'eligib']):
-            grants_ctx = _relevant_grants_context(
-                f"{user_message} {context.get('domain', '') if isinstance(context, dict) else ''}".strip()
-            )
+            system_parts.append(f"Proposal Builder Context (background only):\n{ctx_block}")
+        grant_triggers = (
+            'fund', 'grant', 'opportun', 'suggest', 'recommend', 'deadline', 'eligib',
+            'fellowship', 'award', 'nsf', 'nih', 'dst', 'serb', 'erc', 'gates', 'horizon', 'darpa',
+        )
+        if any(w in user_message.lower() for w in grant_triggers):
+            domain_hint = context.get('domain', '') if isinstance(context, dict) else ''
+            grants_ctx = _relevant_grants_context(user_message, domain_hint=domain_hint)
             if grants_ctx:
-                system_parts.append(f"Available Database Funding Opportunities:\n{grants_ctx}")
+                system_parts.append(f"Database Funding Opportunities:\n{grants_ctx}")
 
         system_instruction = "\n\n".join(system_parts)
         contents = _build_strict_contents(history, user_message)
@@ -982,18 +1017,18 @@ def chat_with_assistant_meta(
                 contents,
                 api_key=api_key,
                 system_instruction=system_instruction,
-                temperature=0.6,
+                temperature=0.5,
                 max_tokens=1500,
                 model_override=model_override,
+                disable_thinking=True,
             )
             return text, True, model_name
         except Exception as exc:
             logger.warning(f'Chat assistant Gemini call failed: {exc}')
-            if api_key_override:
-                return (
-                    f"⚠️ Gemini API could not process your request: {exc}\n\n"
-                    "Please check your Gemini API key or quota at https://aistudio.google.com/app/apikey."
-                ), False, None
+            return (
+                f"⚠️ Gemini API could not process your request: {exc}\n\n"
+                "Please check your Gemini API key, selected model, or quota at https://aistudio.google.com/app/apikey."
+            ), False, None
 
     # ── Local intelligent fallback ────────────────────────────
     return _rule_based_chat(user_message, context=context), False, None
@@ -1022,12 +1057,48 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
         return (
             "Hello! I'm your ResearchFund AI Assistant. Ask me a specific question such as:\n\n"
             "- **Suggest AI or Healthcare grants** (searches live database opportunities)\n"
-            "- **Give me a problem statement** (drafts one from your title & domain)\n"
+            "- **Draft a problem statement** (tailored to your title & domain)\n"
             "- **How to write methodology / objectives / abstract**\n"
             "- **How to plan and justify a grant budget**"
         )
 
-    if any(w in msg for w in ['problem', 'gap', 'abstract', 'summary', 'title', 'intro']):
+    grant_triggers = (
+        'grant', 'grants', 'funding', 'opportunit', 'fellowship', 'scholarship',
+        'nsf', 'nih', 'dst', 'serb', 'erc', 'gates', 'horizon', 'darpa', 'award',
+    )
+    if any(w in msg for w in grant_triggers):
+        try:
+            from app.models.funding import FundingOpportunity
+            opps = FundingOpportunity.query.filter(
+                FundingOpportunity.status.in_(['open', 'closing-soon'])
+            ).all()
+            if opps:
+                opp_dicts = [o.to_dict() for o in opps]
+                matched_domains = [
+                    d for d in DOMAIN_KEYWORDS
+                    if d.lower() in msg or (d == 'Artificial Intelligence' and re.search(r'\bai\b', msg))
+                ]
+                matches = compute_funding_recommendations(message, opp_dicts, top_n=4)
+                if matched_domains:
+                    dom_opps = [o for o in opp_dicts if (o.get('domain') or o.get('research_domain')) in matched_domains]
+                    if dom_opps:
+                        matches = dom_opps[:4]
+                if not matches:
+                    matches = opp_dicts[:4]
+                lines = ["Here are matching **Funding Opportunities** from your database:\n"]
+                for m in matches:
+                    sym = '₹' if m.get('currency') == 'INR' else '$'
+                    amt = int(m.get('amount') or 0)
+                    score_txt = f" ({m['match_score']}% match)" if m.get('match_score') else ''
+                    lines.append(
+                        f"- **{m['title']}**{score_txt} – {m.get('organization')} · {sym}{amt:,} · Deadline: {m.get('deadline') or 'Open'}"
+                    )
+                lines.append("\nOpen **Opportunities** to save any of these or start a linked proposal.")
+                return "\n".join(lines)
+        except Exception:
+            pass
+
+    if any(p in msg for p in ('problem statement', 'research gap', 'write abstract', 'draft abstract', 'draft an abstract')):
         if ctx_title or ctx.get('domain'):
             subject = f"**{ctx_title}**" if ctx_title else f"your project in **{ctx_domain}**"
             return (
@@ -1046,7 +1117,7 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "- **Tip** – Enter a **Research Title** and **Domain** in Step 1, then ask me again for a custom draft!"
         )
 
-    if any(w in msg for w in ['method', 'experiment', 'dataset', 'evaluat', 'design', 'approach']):
+    if any(p in msg for p in ('methodology', 'experimental design', 'evaluation metrics', 'research design')):
         return (
             f"Recommended **Research Methodology** structure for {ctx_domain}:\n\n"
             "- **Phase 1: Data & Baseline Setup** – Define datasets, sample sizes, preprocessing, and baseline models/methods.\n"
@@ -1055,7 +1126,7 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "- **Ethics & Reproducibility** – Note data privacy, IRB/safety compliance, and open-source release."
         )
 
-    if any(w in msg for w in ['objective', 'goal', 'aim', 'question', 'hypothes']):
+    if any(p in msg for p in ('objective', 'research goal', 'aims', 'hypothesis', 'hypotheses')):
         return (
             "Crafting strong **Research Objectives**:\n\n"
             "- Use **SMART** criteria: Specific, Measurable, Achievable, Relevant, and Time-bound.\n"
@@ -1063,7 +1134,7 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "- Link every objective directly to a deliverable in your Methodology and Timeline."
         )
 
-    if any(w in msg for w in ['literature', 'review', 'citation', 'paper', 'publication', 'reference']):
+    if any(p in msg for p in ('literature review', 'prior work', 'citation', 'publication')):
         return (
             "Strengthening your **Literature Review & Track Record**:\n\n"
             "- Group prior work by theme/method and highlight limitations of the past 3–5 years.\n"
@@ -1071,7 +1142,7 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "- Add your published papers in **My Publications** to showcase prior domain expertise."
         )
 
-    if any(w in msg for w in ['score', 'analy', 'improv', 'quality', 'check']):
+    if any(p in msg for p in ('ai score', 'completeness score', 'improve score', 'quality score')):
         return (
             "How to boost your **AI Quality Score** toward 90+:\n\n"
             "- Fill all core fields: Title, Domain, Problem Statement, Objectives, Methodology, Outcomes, and Budget.\n"
@@ -1079,7 +1150,7 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "- Click **Analyze with AI** on the right panel to detect any missing sections or writing tips."
         )
 
-    if any(w in msg for w in ['proposal', 'write', 'structure', 'format', 'section']):
+    if any(p in msg for p in ('proposal structure', 'proposal format', 'proposal sections', 'how to write a proposal')):
         return (
             "A winning grant proposal typically follows this structure:\n\n"
             "- **Abstract** – Concise 150–250 word overview\n"
@@ -1091,7 +1162,7 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "Complete Steps 1–5 and click **Generate Full Proposal with AI** to draft all sections."
         )
 
-    if any(w in msg for w in ['eligib', 'requir', 'criteria', 'qualify', 'who can']):
+    if any(w in msg for w in ('eligib', 'qualify', 'who can apply')):
         return (
             "Common **Grant Eligibility** checks:\n\n"
             "- **Career Stage** – Early-career (< 5–7 yrs post-PhD), PhD student, or senior PI.\n"
@@ -1100,7 +1171,7 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "Always confirm exact eligibility rules on the official funder announcement."
         )
 
-    if any(w in msg for w in ['budget', 'cost', 'expense', 'salary', 'overhead', 'indirect']):
+    if any(w in msg for w in ('budget', 'cost', 'overhead', 'indirect')):
         return (
             "Research **Budget Planning** guidelines:\n\n"
             "- **Personnel (~55–65%)** – PI summer salary, postdocs, PhD/research assistants.\n"
@@ -1110,7 +1181,7 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "Use the **Budget Breakdown** rows in Step 4 and justify each major line item."
         )
 
-    if any(w in msg for w in ['deadline', 'date', 'when', 'timeline', 'schedule']):
+    if any(w in msg for w in ('deadline', 'timeline')):
         return (
             "**Deadline & Timeline** best practices:\n\n"
             "- Submit internal institutional approvals **2–3 weeks** before the agency deadline.\n"
@@ -1118,15 +1189,13 @@ def _rule_based_chat(message: str, context: dict | None = None) -> str:
             "- Watch out for earlier Letter of Intent (LOI) cutoffs."
         )
 
-    # Search live database opportunities via TF-IDF + keyword fallback
+    # Search live database opportunities by TF-IDF for arbitrary topic queries
     try:
         from app.models.funding import FundingOpportunity
         opps = FundingOpportunity.query.filter(FundingOpportunity.status.in_(['open', 'closing-soon'])).all()
         if opps:
             opp_dicts = [o.to_dict() for o in opps]
             matches = compute_funding_recommendations(message, opp_dicts, top_n=4)
-            if not matches and any(w in msg for w in ['fund', 'grant', 'opportun', 'apply', 'money', 'suggest', 'recommend']):
-                matches = opp_dicts[:4]
             if matches:
                 lines = ["Here are matching **Funding Opportunities** from your database:\n"]
                 for m in matches:

@@ -152,11 +152,13 @@ export function GeminiChatPanel({
         ...prev,
         { role: 'bot', text: reply, usedGemini: usedGem, model: res.model },
       ]);
-      setChatHistory([
-        ...priorHistory,
-        { role: 'user', parts: [msg] },
-        { role: 'model', parts: [reply] },
-      ]);
+      if (!String(reply).startsWith('⚠️')) {
+        setChatHistory([
+          ...priorHistory,
+          { role: 'user', parts: [msg] },
+          { role: 'model', parts: [reply] },
+        ]);
+      }
     } catch (err) {
       setChatMessages((prev) => [
         ...prev,
@@ -354,7 +356,9 @@ export function GeminiChatPanel({
                           opacity: 0.85,
                         }}
                       >
-                        {m.usedGemini ? `✨ ${m.model || 'Gemini'}` : '⚡ Local AI'}
+                        {m.usedGemini
+                          ? `✨ ${m.model || 'Gemini'}`
+                          : '⚡ Local AI · Add key in 🔑 Key / Model for Gemini'}
                       </div>
                     )}
                   </>
