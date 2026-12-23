@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { NotificationApi } from '../services/api';
 import NotificationsDrawer from './NotificationsDrawer';
+import FloatingGeminiChatbot from './GeminiChatbot';
 
 export default function AppShell({ children, savedCount = null, oppCount = null }) {
   const { user, isAuthenticated, logout } = useAuth();
@@ -301,6 +302,8 @@ export default function AppShell({ children, savedCount = null, oppCount = null 
 
         <main className="main-content">{children}</main>
       </div>
+
+      <FloatingGeminiChatbot />
     </>
   );
 }

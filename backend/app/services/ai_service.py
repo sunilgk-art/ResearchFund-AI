@@ -542,7 +542,7 @@ def compute_funding_recommendations(
 
 # ─── 3. Proposal Analyzer ─────────────────────────────────────
 
-def analyze_proposal(proposal: 'Proposal') -> dict:
+def analyze_proposal(proposal: 'Proposal', api_key_override: str | None = None) -> dict:
     """
     Analyze a proposal and return:
       - completeness_score (0–100)
@@ -614,7 +614,7 @@ def analyze_proposal(proposal: 'Proposal') -> dict:
     eligibility_reminders.append('Check institutional overhead rates match funder caps (usually ≤26%).')
 
     # ── Gemini grammar / clarity hints ───────────────────────
-    if _init_gemini() and proposal.problem_statement and len(proposal.problem_statement) > 50:
+    if _resolve_api_key(api_key_override) and proposal.problem_statement and len(proposal.problem_statement) > 50:
         try:
             analysis_prompt = f"""You are an expert academic writing reviewer. Analyze this research proposal excerpt and provide:
 1. Three specific grammar or clarity improvements (concise, actionable)
@@ -631,7 +631,12 @@ Respond in this exact JSON format (no markdown, just JSON):
   "grammar_hints": ["hint 1", "hint 2", "hint 3"],
   "tone_suggestions": ["suggestion 1", "suggestion 2"]
 }}"""
-            raw = _call_gemini(analysis_prompt, temperature=0.3, max_tokens=512)
+            raw, _ = _call_gemini(
+                analysis_prompt,
+                temperature=0.3,
+                max_tokens=512,
+                api_key_override=api_key_override,
+            )
             # Parse JSON from response
             json_match = re.search(r'\{.*\}', raw, re.DOTALL)
             if json_match:

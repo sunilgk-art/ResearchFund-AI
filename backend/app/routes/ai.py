@@ -52,9 +52,10 @@ def _check_rate_limit(user_id: int) -> bool:
 @ai_bp.route('/status', methods=['GET'])
 def ai_status():
     """Return AI availability status (no auth required)."""
-    from app.services.ai_service import gemini_available, _candidate_models
+    from app.services.ai_service import gemini_available, _candidate_models, _resolve_api_key
     api_key_override = (request.headers.get('X-Gemini-Api-Key') or '').strip() or None
-    gemini_ok = bool(api_key_override) or gemini_available()
+    effective_key = _resolve_api_key(api_key_override)
+    gemini_ok = bool(effective_key) or gemini_available()
     nlp_ok    = True
     try:
         from sklearn.feature_extraction.text import TfidfVectorizer  # noqa: F401
@@ -65,7 +66,7 @@ def ai_status():
     return ok({
         'gemini_available': gemini_ok,
         'nlp_available':    nlp_ok,
-        'model':            _candidate_models()[0] if gemini_ok else None,
+        'model':            _candidate_models(effective_key or None)[0] if gemini_ok else None,
         'features': {
             'proposal_generation':    gemini_ok,
             'funding_recommendation': nlp_ok,
@@ -228,8 +229,9 @@ def analyze_proposal_endpoint():
             estimated_budget  = float(budget_val) if budget_val else None,
         )
 
+    api_key_override = (request.headers.get('X-Gemini-Api-Key') or data.get('api_key') or '').strip() or None
     try:
-        analysis = analyze_proposal(proposal)
+        analysis = analyze_proposal(proposal, api_key_override=api_key_override)
     except Exception:
         logger.exception('Proposal analysis error')
         return error('Analysis failed. Please try again.', 500)
