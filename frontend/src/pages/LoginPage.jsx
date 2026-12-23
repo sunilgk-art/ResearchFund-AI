@@ -20,7 +20,7 @@ export default function LoginPage() {
   const fillDemo = (e) => {
     e.preventDefault();
     setEmail('santoshkc@bietdvg.edu');
-    setPassword('Santu@18');
+    setPassword('Santosh@18');
     setErrorMsg('');
   };
 
@@ -92,7 +92,7 @@ export default function LoginPage() {
             🔑 <strong>Demo credentials:</strong>
             <br />
             Email: <code>santoshkc@bietdvg.edu</code> &nbsp;|&nbsp; Password:{' '}
-            <code>Santu@18</code>
+            <code>Santosh@18</code>
             <br />
             <a
               href="#demo"

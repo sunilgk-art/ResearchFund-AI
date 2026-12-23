@@ -272,7 +272,7 @@ All endpoints are prefixed with `/api`. Protected routes require `Authorization:
 ## Demo Credentials
 
 - **Seed script (`backend/seed.py`) default user:** `anika.sharma@biet.edu.in` / `Demo@1234`
-- **Local SQLite demo profile (`LoginPage`):** `santoshkc@bietdvg.edu` / `Santu@18`
+- **Local SQLite demo profile (`LoginPage`):** `santoshkc@bietdvg.edu` / `Santosh@18`
 
 ---
 

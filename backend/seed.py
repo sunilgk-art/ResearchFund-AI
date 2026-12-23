@@ -419,7 +419,7 @@ def seed():
                 orcid           = '0000-0002-1825-0097',
                 website         = 'https://kcsantoshbiet.wordpress.com',
             )
-            primary_user.set_password('Santu@18')
+            primary_user.set_password('Santosh@18')
             db.session.add(primary_user)
             db.session.commit()
 
@@ -443,6 +443,10 @@ def seed():
                 ))
             db.session.commit()
             print('[OK] Primary demo professor account and publications seeded.')
+        elif primary_user.check_password('Santu@18'):
+            primary_user.set_password('Santosh@18')
+            db.session.commit()
+            print('[OK] Updated primary demo professor password.')
 
         print('\n[DONE] Database seeded successfully!')
         print(f'  Demo login: email={demo_email}  password=Demo@1234')

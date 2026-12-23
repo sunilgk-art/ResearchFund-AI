@@ -455,7 +455,7 @@ export default function LandingPage() {
               <p style={{ fontSize: '.84rem', color: 'rgba(255,255,255,.72)' }}>
                 santoshkc@bietdvg.edu
                 <br />
-                Santu@18
+                Santosh@18
               </p>
             </div>
           </div>
